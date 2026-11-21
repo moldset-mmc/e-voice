@@ -6,3 +6,7 @@ __pycache__/
 /data/
 /models/gigaam-v3/*.onnx
 *.log
+
+# Rust rewrite
+/target/
+/.cargo-home/

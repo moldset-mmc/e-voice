@@ -1,0 +1,4 @@
+# Цель: единственный нативный exe без VC++ Redistributable.
+# Статическая линковка CRT убирает VCRUNTIME140.dll и api-ms-win-crt-* из импортов.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,8 @@
+[package]
+name = "evoice"
+version = "0.1.0"
+edition = "2021"
+description = "EVoice — нативное переписывание: диктовка без VC++ Redistributable"
+
+[profile.release]
+strip = true

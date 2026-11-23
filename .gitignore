@@ -10,3 +10,8 @@ __pycache__/
 # Rust rewrite
 /target/
 /.cargo-home/
+
+/.sherpa-cache/
+/.tmp/
+/test_tone.wav
+/test_tts.wav

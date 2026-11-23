@@ -4,5 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "EVoice — нативное переписывание: диктовка без VC++ Redistributable"
 
+[dependencies]
+sherpa-onnx = "2.0.2"
+
 [profile.release]
 strip = true

@@ -6,6 +6,7 @@ description = "EVoice — нативное переписывание: дикт�
 
 [dependencies]
 sherpa-onnx = "2.0.2"
+cpal = "0.15"
 
 [profile.release]
 strip = true

@@ -1,35 +1,71 @@
+mod audio;
+mod config;
+mod engine;
+mod segmentation;
+
 use std::env;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, Wave};
+use sherpa_onnx::Wave;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("usage: evoice <wav-file> <model-dir>");
+    if args.len() < 2 {
+        usage();
         std::process::exit(2);
     }
-    let wav_path = PathBuf::from(&args[1]);
+    match args[1].as_str() {
+        "transcribe" => cmd_transcribe(&args),
+        "dict" => cmd_dict(&args),
+        "devices" => audio::list_input_devices(),
+        _ => {
+            usage();
+            std::process::exit(2);
+        }
+    }
+}
+
+fn usage() {
+    eprintln!("использование:");
+    eprintln!("  evoice transcribe <wav-файл> <каталог-модели>");
+    eprintln!("  evoice dict <каталог-модели> [--seconds N]");
+    eprintln!("  evoice devices");
+}
+
+fn cmd_transcribe(args: &[String]) {
+    if args.len() < 4 {
+        usage();
+        std::process::exit(2);
+    }
+    let wav_path = PathBuf::from(&args[2]);
+    let model_dir = PathBuf::from(&args[3]);
+
+    let wave =
+        Wave::read(wav_path.to_str().expect("utf-8 path")).expect("не удалось прочитать WAV");
+    let recognizer = config::build_recognizer(&model_dir);
+    let text = engine::transcribe(&recognizer, wave.samples(), wave.sample_rate());
+    println!("{text}");
+}
+
+fn cmd_dict(args: &[String]) {
+    if args.len() < 3 {
+        usage();
+        std::process::exit(2);
+    }
     let model_dir = PathBuf::from(&args[2]);
+    let mut seconds: u64 = 10;
+    if args.len() >= 5 && args[3] == "--seconds" {
+        seconds = args[4].parse().unwrap_or(10);
+    }
 
-    let wave = Wave::read(wav_path.to_str().expect("utf-8 path")).expect("read wav");
-
-    let mut config = OfflineRecognizerConfig::default();
-    config.model_config.transducer = OfflineTransducerModelConfig {
-        encoder: Some(model_dir.join("encoder.int8.onnx").to_string_lossy().into_owned()),
-        decoder: Some(model_dir.join("decoder.onnx").to_string_lossy().into_owned()),
-        joiner: Some(model_dir.join("joiner.onnx").to_string_lossy().into_owned()),
-    };
-    config.model_config.tokens =
-        Some(model_dir.join("tokens.txt").to_string_lossy().into_owned());
-    config.model_config.model_type = Some("nemo_transducer".into());
-    config.model_config.num_threads = 4;
-    config.decoding_method = Some("greedy_search".into());
-
-    let recognizer = OfflineRecognizer::create(&config).expect("create recognizer");
-    let stream = recognizer.create_stream();
-    stream.accept_waveform(wave.sample_rate(), wave.samples());
-    recognizer.decode(&stream);
-    let text = stream.get_result().map(|r| r.text).unwrap_or_default();
+    let recognizer = config::build_recognizer(&model_dir);
+    let mut recorder = audio::Recorder::start().expect("не удалось запустить захват микрофона");
+    let rate = recorder.rate;
+    eprintln!("запись {seconds} с при {rate} Гц… (Ctrl+C для остановки)");
+    std::thread::sleep(Duration::from_secs(seconds));
+    let samples = recorder.stop();
+    eprintln!("записано {} сэмплов", samples.len());
+    let text = engine::transcribe(&recognizer, &samples, rate as i32);
     println!("{text}");
 }

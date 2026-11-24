@@ -1,0 +1,64 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [rust-rewrite]
+  pull_request:
+    branches: [rust-rewrite]
+  workflow_dispatch:
+
+env:
+  SHERPA_ARCHIVE: sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2
+  SHERPA_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2
+
+jobs:
+  quality:
+    name: fmt + clippy + tests + build (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache sherpa-onnx static archive
+        uses: actions/cache@v4
+        with:
+          path: .sherpa-cache
+          key: ${{ runner.os }}-${{ env.SHERPA_ARCHIVE }}
+          restore-keys: |
+            ${{ runner.os }}-${{ env.SHERPA_ARCHIVE }}
+
+      - name: Download sherpa-onnx static archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path .sherpa-cache, .tmp -Force | Out-Null
+          if (-not (Test-Path ".sherpa-cache/$env:SHERPA_ARCHIVE")) {
+            curl.exe --ssl-no-revoke -fL --retry 3 -o ".sherpa-cache/$env:SHERPA_ARCHIVE" "$env:SHERPA_URL"
+          }
+          if (-not (Test-Path ".sherpa-cache/$env:SHERPA_ARCHIVE")) { throw "sherpa-onnx archive missing" }
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (no warnings allowed)
+        run: cargo clippy --release --all-targets --locked -- -D warnings
+        env:
+          SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/.sherpa-cache
+          TMP: ${{ github.workspace }}/.tmp
+          TEMP: ${{ github.workspace }}/.tmp
+
+      - name: Unit tests
+        run: cargo test --release --locked
+        env:
+          SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/.sherpa-cache
+          TMP: ${{ github.workspace }}/.tmp
+          TEMP: ${{ github.workspace }}/.tmp
+
+      - name: Release build
+        run: cargo build --release --locked
+        env:
+          SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/.sherpa-cache
+          TMP: ${{ github.workspace }}/.tmp
+          TEMP: ${{ github.workspace }}/.tmp

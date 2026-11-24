@@ -44,6 +44,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static TRAY_HWND: OnceLock<HWND> = OnceLock::new();
 static LAST_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
+static CURRENT_HOTKEY: Mutex<Option<(u32, u16)>> = Mutex::new(None);
 
 /// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
 pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
@@ -55,7 +56,15 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
     let _ = MODEL_DIR.set(model_dir.clone());
 
     // Модель грузим один раз и делим между потоками (OfflineRecognizer — Send + Sync).
-    let recognizer = Arc::new(config::build_recognizer(&model_dir)?);
+    let recognizer = match config::build_recognizer(&model_dir) {
+        Ok(r) => Arc::new(r),
+        Err(e) => {
+            return Err(format!(
+                "{e}\n\nИсправьте каталог модели в настройках (файл {}) или удалите этот файл для сброса настроек.",
+                settings::config_path().display()
+            ));
+        }
+    };
     let _ = RECOGNIZER.set(recognizer);
 
     unsafe {
@@ -94,13 +103,21 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
         let _ = TRAY_HWND.set(hwnd);
 
         // Глобальная горячая клавиша из настроек (по умолчанию Ctrl+Alt+Space).
-        RegisterHotKey(
+        // При конфликте программа продолжает работать (без клавиши) — настройки доступны из трея.
+        let hotkey_ok = RegisterHotKey(
             hwnd,
             HOTKEY_ID,
             HOT_KEY_MODIFIERS(s.hotkey_modifiers),
             s.hotkey_vk as u32,
         )
-        .map_err(|e| format!("горячая клавиша занята: {e}"))?;
+        .is_ok();
+        *CURRENT_HOTKEY.lock().expect("hotkey") =
+            if hotkey_ok { Some((s.hotkey_modifiers, s.hotkey_vk)) } else { None };
+        if !hotkey_ok {
+            show_error_box(
+                "Горячая клавиша занята другой программой.\n\nПрограмма запущена, но диктовка по клавише недоступна. Откройте меню трея → «Настройки…» и выберите другое сочетание.",
+            );
+        }
 
         add_tray_icon(hwnd)?;
         let _ = float::create(hinstance);
@@ -151,7 +168,9 @@ fn start_dictation() {
         match text {
             Ok(text) if text.is_empty() => eprintln!("[dict] распознанный текст пуст"),
             Ok(text) => {
-                if let Err(e) = text_insert::insert_text_into(target, &text) {
+                // Пробел в конце — разделитель, чтобы следующая фраза не склеивалась (как в Python).
+                let with_sep = format!("{text} ");
+                if let Err(e) = text_insert::insert_text_into(target, &with_sep) {
                     // Вставка не удалась — показываем текст в popup, чтобы не потерять.
                     *LAST_TEXT.lock().expect("last text") = Some(text);
                     if let Some(tray) = TRAY_HWND.get() {
@@ -208,12 +227,40 @@ fn do_install() {
     }
 }
 
-/// Перерегистрирует глобальную горячую клавишу (применяется при смене в настройках).
-pub(crate) fn apply_hotkey(mods: u32, vk: u16) {
-    if let Some(hwnd) = TRAY_HWND.get() {
-        unsafe {
-            let _ = UnregisterHotKey(*hwnd, HOTKEY_ID);
-            let _ = RegisterHotKey(*hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk as u32);
+/// Перерегистрирует глобальную горячую клавишу. При неудаче (клавиша занята)
+/// возвращает false и восстанавливает прежнюю регистрацию.
+pub(crate) fn apply_hotkey(mods: u32, vk: u16) -> bool {
+    let Some(hwnd) = TRAY_HWND.get() else {
+        return false;
+    };
+    let hwnd = *hwnd;
+    let mut current = CURRENT_HOTKEY.lock().expect("hotkey");
+    if *current == Some((mods, vk)) {
+        return true; // сочетание не изменилось
+    }
+    let old = *current;
+    unsafe {
+        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        match RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk as u32) {
+            Ok(()) => {
+                *current = Some((mods, vk));
+                true
+            }
+            Err(_) => {
+                // Откат: возвращаем прежнюю клавишу.
+                if let Some((old_mods, old_vk)) = old {
+                    let _ = RegisterHotKey(
+                        hwnd,
+                        HOTKEY_ID,
+                        HOT_KEY_MODIFIERS(old_mods),
+                        old_vk as u32,
+                    );
+                    *current = Some((old_mods, old_vk));
+                } else {
+                    *current = None;
+                }
+                false
+            }
         }
     }
 }

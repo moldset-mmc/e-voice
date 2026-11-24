@@ -65,8 +65,13 @@ fn cmd_transcribe(args: &[String]) {
     let wav_path = PathBuf::from(&args[2]);
     let model_dir = PathBuf::from(&args[3]);
 
-    let wave =
-        Wave::read(wav_path.to_str().expect("utf-8 path")).expect("не удалось прочитать WAV");
+    let wave = match Wave::read(&wav_path.to_string_lossy()) {
+        Some(w) => w,
+        None => {
+            eprintln!("Не удалось прочитать WAV-файл: {}", wav_path.display());
+            std::process::exit(1);
+        }
+    };
     let recognizer = match config::build_recognizer(&model_dir) {
         Ok(r) => r,
         Err(e) => {
@@ -86,7 +91,7 @@ fn cmd_dict(args: &[String]) {
     let model_dir = PathBuf::from(&args[2]);
     let mut seconds: u64 = 10;
     if args.len() >= 5 && args[3] == "--seconds" {
-        seconds = args[4].parse().unwrap_or(10);
+        seconds = args[4].parse().unwrap_or(10).min(600);
     }
 
     let recognizer = match config::build_recognizer(&model_dir) {

@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetStockObject, ScreenToClient, SetBkMode, SetTextColor, SetWindowRgn,
     HDC, NULL_BRUSH, TRANSPARENT,
@@ -13,10 +13,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
-    HMENU, LoadCursorW, RegisterClassW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    HMENU, LoadCursorW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW,
     ShowWindow, WNDCLASSW, WINDOW_EX_STYLE, WINDOW_STYLE, SET_WINDOW_POS_FLAGS, BN_CLICKED,
     BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HTCAPTION,
-    IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
+    IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_NCHITTEST, WS_CHILD, WS_HSCROLL, WS_POPUP, WS_TABSTOP,
     WS_VISIBLE, WS_VSCROLL,
 };
@@ -264,16 +266,39 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
 unsafe fn copy_to_clipboard(owner: HWND, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = wide.len() * std::mem::size_of::<u16>();
-    if let Ok(hglobal) = GlobalAlloc(GHND, bytes) {
-        let ptr = GlobalLock(hglobal);
-        if !ptr.is_null() {
-            std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes);
-            let _ = GlobalUnlock(hglobal);
-        }
-        let _ = OpenClipboard(owner);
-        let _ = EmptyClipboard();
-        // CF_UNICODETEXT = 13
-        let _ = SetClipboardData(13, HANDLE(hglobal.0 as isize));
-        let _ = CloseClipboard();
+    let Ok(hglobal) = GlobalAlloc(GHND, bytes) else {
+        show_status(owner, "Не удалось выделить память для копирования.", true);
+        return;
+    };
+    let ptr = GlobalLock(hglobal);
+    if ptr.is_null() {
+        show_status(owner, "Не удалось скопировать текст.", true);
+        return;
     }
+    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes);
+    let _ = GlobalUnlock(hglobal);
+
+    if OpenClipboard(owner).is_err() {
+        let _ = GlobalFree(hglobal);
+        show_status(owner, "Буфер обмена занят другой программой. Повторите копирование.", true);
+        return;
+    }
+    let _ = EmptyClipboard();
+    if SetClipboardData(13, HANDLE(hglobal.0 as isize)).is_err() {
+        let _ = GlobalFree(hglobal);
+        let _ = CloseClipboard();
+        show_status(owner, "Не удалось записать текст в буфер обмена.", true);
+        return;
+    }
+    let _ = CloseClipboard();
+}
+
+unsafe fn show_status(owner: HWND, text: &str, error: bool) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let flags = if error {
+        MESSAGEBOX_STYLE(MB_OK.0 | MB_ICONERROR.0)
+    } else {
+        MESSAGEBOX_STYLE(MB_OK.0)
+    };
+    let _ = MessageBoxW(owner, PCWSTR(wide.as_ptr()), w!("EVoice"), flags);
 }

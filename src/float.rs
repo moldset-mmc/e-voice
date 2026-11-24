@@ -19,6 +19,7 @@ const FLOAT_COLOR: u32 = 0x00_C8_78_28; // COLORREF (BGR): стальной си
 static DOWN: AtomicBool = AtomicBool::new(false);
 static MOVED: AtomicBool = AtomicBool::new(false);
 static OFFSET: Mutex<(i32, i32)> = Mutex::new((0, 0));
+static START_POS: Mutex<(i32, i32)> = Mutex::new((0, 0));
 
 /// Создаёт и показывает плавающую кнопку: клик — диктовка, перетаскивание — перемещение.
 /// WS_EX_NOACTIVATE не отнимает фокус у приложения пользователя, поэтому целевое окно
@@ -86,6 +87,7 @@ unsafe extern "system" fn float_wnd_proc(
             let mut rect = RECT::default();
             let _ = GetWindowRect(hwnd, &mut rect);
             *OFFSET.lock().expect("offset") = (pt.x - rect.left, pt.y - rect.top);
+            *START_POS.lock().expect("start") = (rect.left, rect.top);
             DOWN.store(true, Ordering::SeqCst);
             MOVED.store(false, Ordering::SeqCst);
             let _ = SetCapture(hwnd);
@@ -98,9 +100,9 @@ unsafe extern "system" fn float_wnd_proc(
                 let (dx, dy) = *OFFSET.lock().expect("offset");
                 let nx = pt.x - dx;
                 let ny = pt.y - dy;
-                let mut rect = RECT::default();
-                let _ = GetWindowRect(hwnd, &mut rect);
-                if (nx - rect.left).abs() > 3 || (ny - rect.top).abs() > 3 {
+                // Сравниваем с начальной позицией нажатия, а не с уже перемещённым окном.
+                let (sx, sy) = *START_POS.lock().expect("start");
+                if (nx - sx).abs() > 3 || (ny - sy).abs() > 3 {
                     MOVED.store(true, Ordering::SeqCst);
                 }
                 let _ = SetWindowPos(

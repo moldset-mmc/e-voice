@@ -1,27 +1,51 @@
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, ShellLink, FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE,
 };
 
 /// Устанавливает EVoice в %LOCALAPPDATA%\EVoice, создаёт ярлыки и показывает приветствие.
 pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
+    // Проверяем комплект модели до установки — без модели программа бесполезна.
+    if !model_dir.join("encoder.int8.onnx").is_file() {
+        return Err(format!(
+            "Модель распознавания не найдена в «{}».\n\nУстановка прервана: положите папку models/gigaam-v3 рядом с программой.",
+            model_dir.display()
+        ));
+    }
+
     let target_dir = local_appdata_dir().join("EVoice");
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("не удалось создать каталог: {e}"))?;
 
     let target_exe = target_dir.join("evoice.exe");
-    std::fs::copy(source_exe, &target_exe)
-        .map_err(|e| format!("не удалось скопировать программу: {e}"))?;
+    if !same_file(source_exe, &target_exe) {
+        std::fs::copy(source_exe, &target_exe)
+            .map_err(|e| format!("не удалось скопировать программу: {e}"))?;
+    }
 
-    // Модель рядом с exe (данные для распознавания).
-    if model_dir.is_dir() {
-        copy_dir(model_dir, &target_dir.join("models").join("gigaam-v3"))?;
+    // Модель и сопроводительные файлы (лицензии, THIRD_PARTY).
+    copy_dir(model_dir, &target_dir.join("models").join("gigaam-v3"))?;
+    if let Some(parent) = source_exe.parent() {
+        for name in ["LICENSE", "THIRD_PARTY.txt"] {
+            let src = parent.join(name);
+            if src.is_file() {
+                std::fs::copy(&src, target_dir.join(name))
+                    .map_err(|e| format!("не удалось скопировать {name}: {e}"))?;
+            }
+        }
+        let licenses = parent.join("licenses");
+        if licenses.is_dir() {
+            copy_dir(&licenses, &target_dir.join("licenses"))?;
+        }
     }
 
     let shortcuts = [
@@ -34,6 +58,14 @@ pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
 
     greet();
     Ok(())
+}
+
+/// Совпадают ли пути (защита от копирования exe в самого себя при повторной установке).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
 }
 
 fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Result<(), String> {
@@ -88,6 +120,16 @@ fn start_menu_dir() -> PathBuf {
 }
 
 fn desktop_dir() -> PathBuf {
+    // Настоящий рабочий стол через Known Folder API (учитывает перенаправление OneDrive и т.п.).
+    unsafe {
+        if let Ok(path) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let s = path.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(path.0 as *const c_void));
+            if !s.is_empty() {
+                return PathBuf::from(s);
+            }
+        }
+    }
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .map(|p| p.join("Desktop"))

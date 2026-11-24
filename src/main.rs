@@ -9,6 +9,7 @@ mod float;
 mod settings;
 mod settings_dialog;
 mod glass;
+mod install;
 
 use std::env;
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ fn main() {
         "type" => cmd_type(&args),
         "keyevents" => cmd_keyevents(&args),
         "gui" => cmd_gui(&args),
+        "install" => cmd_install(&args),
         _ => {
             usage();
             std::process::exit(2);
@@ -44,6 +46,7 @@ fn usage() {
     eprintln!("  evoice type <текст>");
     eprintln!("  evoice keyevents <текст>");
     eprintln!("  evoice gui [каталог-модели]");
+    eprintln!("  evoice install [каталог-модели]");
 }
 
 fn cmd_transcribe(args: &[String]) {
@@ -111,6 +114,19 @@ fn cmd_gui(args: &[String]) {
     let cli_model = args.get(2).map(|s| PathBuf::from(s));
     if let Err(e) = gui::run(cli_model.as_deref()) {
         eprintln!("ошибка GUI: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn cmd_install(args: &[String]) {
+    let exe = std::env::current_exe().expect("путь к исполняемому файлу");
+    let model_dir = args.get(2).map(PathBuf::from).unwrap_or_else(|| {
+        exe.parent()
+            .map(|p| p.join("models").join("gigaam-v3"))
+            .unwrap_or_else(|| PathBuf::from("models/gigaam-v3"))
+    });
+    if let Err(e) = install::install(&exe, &model_dir) {
+        eprintln!("ошибка установки: {e}");
         std::process::exit(1);
     }
 }

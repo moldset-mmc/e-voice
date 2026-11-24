@@ -5,26 +5,24 @@ use std::time::{Duration, Instant};
 
 use sherpa_onnx::OfflineRecognizer;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW, NOTIFY_ICON_DATA_FLAGS,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    NOTIFY_ICON_DATA_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, LoadCursorW,
-    LoadIconW, MessageBoxW,
-    PostQuitMessage, PostMessageW, RegisterClassW, SetForegroundWindow, TrackPopupMenuEx,
-    TranslateMessage, MSG, WNDCLASSW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, EVENT_SYSTEM_FOREGROUND, IDC_ARROW, IDI_APPLICATION,
-    MB_ICONERROR, MB_OK,
-    MESSAGEBOX_STYLE, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, LoadCursorW, LoadIconW,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+    TrackPopupMenuEx, TranslateMessage, EVENT_SYSTEM_FOREGROUND, IDC_ARROW, IDI_APPLICATION,
+    MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 use crate::{audio, config, engine, float, settings, text_insert};
@@ -120,8 +118,11 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
             s.hotkey_vk as u32,
         )
         .is_ok();
-        *CURRENT_HOTKEY.lock().expect("hotkey") =
-            if hotkey_ok { Some((s.hotkey_modifiers, s.hotkey_vk)) } else { None };
+        *CURRENT_HOTKEY.lock().expect("hotkey") = if hotkey_ok {
+            Some((s.hotkey_modifiers, s.hotkey_vk))
+        } else {
+            None
+        };
         if !hotkey_ok {
             show_error_box(
                 "Горячая клавиша занята другой программой.\n\nПрограмма запущена, но диктовка по клавише недоступна. Откройте меню трея → «Настройки…» и выберите другое сочетание.",
@@ -222,9 +223,7 @@ fn start_dictation() {
                 if let Err(e) = text_insert::insert_text_into(target, &with_sep) {
                     // Вставка не удалась — показываем текст в popup, чтобы не потерять.
                     if let Some(tray) = TRAY_HWND.get() {
-                        let _ = unsafe {
-                            PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0))
-                        };
+                        let _ = unsafe { PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0)) };
                     }
                     eprintln!("[dict] вставка не удалась ({e}) — текст показан в окне");
                 }
@@ -233,9 +232,7 @@ fn start_dictation() {
                 // Ошибку микрофона показываем пользователю в окне.
                 *LAST_ERROR.lock().expect("last error") = Some(e);
                 if let Some(tray) = TRAY_HWND.get() {
-                    let _ = unsafe {
-                        PostMessageW(*tray, WM_SHOW_ERROR, WPARAM(0), LPARAM(0))
-                    };
+                    let _ = unsafe { PostMessageW(*tray, WM_SHOW_ERROR, WPARAM(0), LPARAM(0)) };
                 }
             }
         }
@@ -250,10 +247,7 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
     let rate = recorder.rate;
 
     let deadline = Instant::now() + MAX_DICTATION;
-    while !STOP.load(Ordering::SeqCst)
-        && !recorder.is_failed()
-        && Instant::now() < deadline
-    {
+    while !STOP.load(Ordering::SeqCst) && !recorder.is_failed() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
 
@@ -270,7 +264,11 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
         } else {
             // Декоды сериализуем: распознаватель один на все потоки.
             let _guard = DECODE_LOCK.lock().expect("decode lock");
-            Ok(engine::transcribe(recognizer.as_ref(), &samples, rate as i32))
+            Ok(engine::transcribe(
+                recognizer.as_ref(),
+                &samples,
+                rate as i32,
+            ))
         }
     };
 
@@ -296,7 +294,10 @@ fn do_install() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let model_dir = MODEL_DIR.get().cloned().unwrap_or_else(settings::default_model_dir);
+    let model_dir = MODEL_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(settings::default_model_dir);
     if let Err(e) = crate::install::install(&exe, &model_dir) {
         show_error_box(&e);
     }
@@ -324,12 +325,8 @@ pub(crate) fn apply_hotkey(mods: u32, vk: u16) -> bool {
             Err(_) => {
                 // Откат: возвращаем прежнюю клавишу.
                 if let Some((old_mods, old_vk)) = old {
-                    let _ = RegisterHotKey(
-                        hwnd,
-                        HOTKEY_ID,
-                        HOT_KEY_MODIFIERS(old_mods),
-                        old_vk as u32,
-                    );
+                    let _ =
+                        RegisterHotKey(hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(old_mods), old_vk as u32);
                     *current = Some((old_mods, old_vk));
                 } else {
                     *current = None;
@@ -362,24 +359,36 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_SHOW_POPUP => {
-            let text = LAST_TEXT.lock().expect("last text").clone().unwrap_or_default();
+            let text = LAST_TEXT
+                .lock()
+                .expect("last text")
+                .clone()
+                .unwrap_or_default();
             crate::popup::show(&text);
             LRESULT(0)
         }
         WM_SHOW_ERROR => {
-            let msg = LAST_ERROR.lock().expect("last error").clone().unwrap_or_default();
+            let msg = LAST_ERROR
+                .lock()
+                .expect("last error")
+                .clone()
+                .unwrap_or_default();
             if !msg.is_empty() {
                 show_error_box(&msg);
             }
             LRESULT(0)
         }
         WM_COMMAND => {
-            match (wparam.0 & 0xFFFF) as usize {
+            match wparam.0 & 0xFFFF {
                 ID_DICTATE => toggle_dictation(),
                 ID_SETTINGS => crate::settings_dialog::show(),
                 ID_INSTALL => do_install(),
                 ID_SHOW_TEXT => {
-                    let text = LAST_TEXT.lock().expect("last text").clone().unwrap_or_default();
+                    let text = LAST_TEXT
+                        .lock()
+                        .expect("last text")
+                        .clone()
+                        .unwrap_or_default();
                     if text.is_empty() {
                         show_error_box("Пока нет распознанного текста.");
                     } else {
@@ -406,10 +415,20 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         Ok(m) => m,
         Err(_) => return,
     };
-    let _ = AppendMenuW(menu, MF_STRING, ID_DICTATE, w!("Начать/остановить диктовку"));
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        ID_DICTATE,
+        w!("Начать/остановить диктовку"),
+    );
     let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Настройки…"));
     let _ = AppendMenuW(menu, MF_STRING, ID_INSTALL, w!("Установить ярлыки…"));
-    let _ = AppendMenuW(menu, MF_STRING, ID_SHOW_TEXT, w!("Показать последний результат"));
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        ID_SHOW_TEXT,
+        w!("Показать последний результат"),
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
 
@@ -419,7 +438,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let _ = SetForegroundWindow(hwnd);
     let _ = TrackPopupMenuEx(
         menu,
-        (TPM_RIGHTBUTTON.0 | TPM_BOTTOMALIGN.0 | TPM_LEFTALIGN.0) as u32,
+        TPM_RIGHTBUTTON.0 | TPM_BOTTOMALIGN.0 | TPM_LEFTALIGN.0,
         pt.x,
         pt.y,
         hwnd,

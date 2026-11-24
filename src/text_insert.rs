@@ -1,7 +1,7 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
 
@@ -61,4 +61,65 @@ pub fn insert_text_into(hwnd: HWND, text: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latin_letter_encodes_unicode_input() {
+        // 'A' = U+0041: keydown с UNICODE, keyup с UNICODE|KEYUP.
+        assert_eq!(
+            text_key_events("A"),
+            vec![
+                (0, 0x41, KEYEVENTF_UNICODE.0),
+                (0, 0x41, KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn newline_sends_enter() {
+        assert_eq!(
+            text_key_events("\n"),
+            vec![(0x0D, 0, 0), (0x0D, 0, KEYEVENTF_KEYUP.0),]
+        );
+    }
+
+    #[test]
+    fn crlf_normalizes_to_one_newline() {
+        assert_eq!(text_key_events("\r\n"), text_key_events("\n"));
+    }
+
+    #[test]
+    fn cyrillic_encodes_utf16_units() {
+        // «П» = U+041F, «р» = U+0440.
+        assert_eq!(
+            text_key_events("Пр"),
+            vec![
+                (0, 0x041F, KEYEVENTF_UNICODE.0),
+                (0, 0x041F, KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0),
+                (0, 0x0440, KEYEVENTF_UNICODE.0),
+                (0, 0x0440, KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn surrogate_pair_encodes_both_halves() {
+        // 😀 = U+1F600 → суррогатная пара D83D DE00.
+        let events = text_key_events("😀");
+        assert_eq!(events.len(), 4, "два юнита × (вниз+вверх)");
+        assert_eq!(events[0], (0, 0xD83D, KEYEVENTF_UNICODE.0));
+        assert_eq!(
+            events[1],
+            (0, 0xD83D, KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0)
+        );
+        assert_eq!(events[2], (0, 0xDE00, KEYEVENTF_UNICODE.0));
+        assert_eq!(
+            events[3],
+            (0, 0xDE00, KEYEVENTF_UNICODE.0 | KEYEVENTF_KEYUP.0)
+        );
+    }
 }

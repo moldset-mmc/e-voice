@@ -1,10 +1,12 @@
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    GlobalFree, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, GetStockObject, ScreenToClient, SetBkMode, SetTextColor, SetWindowRgn,
-    HDC, NULL_BRUSH, TRANSPARENT,
+    CreateRoundRectRgn, GetStockObject, ScreenToClient, SetBkMode, SetTextColor, SetWindowRgn, HDC,
+    NULL_BRUSH, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -13,14 +15,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
-    HMENU, LoadCursorW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW,
-    ShowWindow, WNDCLASSW, WINDOW_EX_STYLE, WINDOW_STYLE, SET_WINDOW_POS_FLAGS, BN_CLICKED,
-    BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HTCAPTION,
-    IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
-    SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_NCHITTEST, WS_CHILD, WS_HSCROLL, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    LoadCursorW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    ShowWindow, BN_CLICKED, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+    ES_READONLY, HMENU, HTCAPTION, IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
+    SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_NCHITTEST, WNDCLASSW,
+    WS_CHILD, WS_HSCROLL, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::glass;
@@ -98,11 +98,21 @@ fn ensure_popup() -> HWND {
         }
 
         // Скруглённые углы + акрил; при неудаче акрила — мягкая полупрозрачность.
-        let rgn = CreateRoundRectRgn(0, 0, WIN_W + 1, WIN_H + 1, 2 * CORNER_RADIUS, 2 * CORNER_RADIUS);
+        let rgn = CreateRoundRectRgn(
+            0,
+            0,
+            WIN_W + 1,
+            WIN_H + 1,
+            2 * CORNER_RADIUS,
+            2 * CORNER_RADIUS,
+        );
         let _ = SetWindowRgn(hwnd, rgn, true);
         if !glass::apply_acrylic(hwnd) {
             let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
-                hwnd, COLORREF(0), 232, windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
+                hwnd,
+                COLORREF(0),
+                232,
+                windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
             );
         }
 
@@ -151,6 +161,7 @@ fn ensure_popup() -> HWND {
 
 const ID_EDIT: i32 = 300;
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_child(
     hinstance: HINSTANCE,
     parent: HWND,
@@ -280,7 +291,11 @@ unsafe fn copy_to_clipboard(owner: HWND, text: &str) {
 
     if OpenClipboard(owner).is_err() {
         let _ = GlobalFree(hglobal);
-        show_status(owner, "Буфер обмена занят другой программой. Повторите копирование.", true);
+        show_status(
+            owner,
+            "Буфер обмена занят другой программой. Повторите копирование.",
+            true,
+        );
         return;
     }
     let _ = EmptyClipboard();

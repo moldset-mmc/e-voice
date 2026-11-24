@@ -7,7 +7,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    IShellLinkW, ShellLink, FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    FOLDERID_Desktop, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE,
@@ -74,21 +74,30 @@ fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Resul
     let lnk = to_wide(lnk_path);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        link.SetPath(PCWSTR(exe.as_ptr()))
             .map_err(|e| e.to_string())?;
-        link.SetPath(PCWSTR(exe.as_ptr())).map_err(|e| e.to_string())?;
-        link.SetWorkingDirectory(PCWSTR(work.as_ptr())).map_err(|e| e.to_string())?;
-        link.SetDescription(w!("EVoice — голосовой ввод")).map_err(|e| e.to_string())?;
-        link.SetIconLocation(PCWSTR(exe.as_ptr()), 0).map_err(|e| e.to_string())?;
+        link.SetWorkingDirectory(PCWSTR(work.as_ptr()))
+            .map_err(|e| e.to_string())?;
+        link.SetDescription(w!("EVoice — голосовой ввод"))
+            .map_err(|e| e.to_string())?;
+        link.SetIconLocation(PCWSTR(exe.as_ptr()), 0)
+            .map_err(|e| e.to_string())?;
         let persist: IPersistFile = link.cast().map_err(|e| e.to_string())?;
-        persist.Save(PCWSTR(lnk.as_ptr()), true).map_err(|e| e.to_string())?;
+        persist
+            .Save(PCWSTR(lnk.as_ptr()), true)
+            .map_err(|e| e.to_string())?;
         CoUninitialize();
     }
     Ok(())
 }
 
 fn to_wide(path: &Path) -> Vec<u16> {
-    path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()
+    path.to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
@@ -115,7 +124,12 @@ fn local_appdata_dir() -> PathBuf {
 fn start_menu_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .map(|p| p.join("Microsoft").join("Windows").join("Start Menu").join("Programs"))
+        .map(|p| {
+            p.join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+        })
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

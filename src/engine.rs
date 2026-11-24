@@ -18,9 +18,9 @@ pub fn transcribe(recognizer: &OfflineRecognizer, samples: &[f32], rate: i32) ->
             continue; // почти тихий сегмент
         }
         let mut waveform = Vec::with_capacity(pad_len * 2 + part.len());
-        waveform.extend(std::iter::repeat(0.0f32).take(pad_len));
+        waveform.extend(std::iter::repeat_n(0.0f32, pad_len));
         waveform.extend_from_slice(part);
-        waveform.extend(std::iter::repeat(0.0f32).take(pad_len));
+        waveform.extend(std::iter::repeat_n(0.0f32, pad_len));
 
         let stream = recognizer.create_stream();
         stream.accept_waveform(rate, &waveform);

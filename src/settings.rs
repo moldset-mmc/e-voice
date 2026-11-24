@@ -19,7 +19,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let (mods, vk, label) = parse_hotkey(DEFAULT_HOTKEY).expect("default hotkey");
-        Settings { hotkey_modifiers: mods, hotkey_vk: vk, hotkey_label: label, model_dir: None }
+        Settings {
+            hotkey_modifiers: mods,
+            hotkey_vk: vk,
+            hotkey_label: label,
+            model_dir: None,
+        }
     }
 }
 
@@ -43,7 +48,11 @@ pub fn load() -> Settings {
                     }
                     "model_dir" => {
                         let v = v.trim();
-                        s.model_dir = if v.is_empty() { None } else { Some(PathBuf::from(v)) };
+                        s.model_dir = if v.is_empty() {
+                            None
+                        } else {
+                            Some(PathBuf::from(v))
+                        };
                     }
                     _ => {}
                 }
@@ -80,7 +89,11 @@ pub fn default_model_dir() -> PathBuf {
 
 /// Разбирает строку вида "Ctrl+Alt+Space" в (модификаторы, VK-код, каноничная подпись).
 pub fn parse_hotkey(name: &str) -> Result<(u32, u16, String), String> {
-    let parts: Vec<&str> = name.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = name
+        .split('+')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.is_empty() {
         return Err("Введите сочетание клавиш".to_string());
     }
@@ -190,5 +203,72 @@ fn vk_to_key_name(vk: u16) -> String {
         0x30..=0x39 => ((vk as u8) as char).to_string(),
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         _ => format!("VK{:X}", vk),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_hotkey_parses() {
+        let (mods, vk, label) = parse_hotkey(DEFAULT_HOTKEY).expect("default hotkey");
+        assert_eq!(mods, 0x0002 | 0x0001 | 0x4000, "Ctrl+Alt+NoRepeat");
+        assert_eq!(vk, 0x20, "Space");
+        assert_eq!(label, "Ctrl+Alt+Space");
+    }
+
+    #[test]
+    fn function_key_parses() {
+        let (mods, vk, label) = parse_hotkey("F9").expect("F9");
+        assert_eq!(mods, 0x4000, "только NoRepeat");
+        assert_eq!(vk, 0x78, "F9 = 0x78");
+        assert_eq!(label, "F9");
+    }
+
+    #[test]
+    fn letter_with_modifiers_parses() {
+        let (mods, vk, label) = parse_hotkey("Ctrl+Shift+K").expect("Ctrl+Shift+K");
+        assert_eq!(mods, 0x0002 | 0x0004 | 0x4000);
+        assert_eq!(vk, 0x4B, "'K'");
+        assert_eq!(label, "Ctrl+Shift+K");
+    }
+
+    #[test]
+    fn win_key_parses() {
+        let (mods, vk, _) = parse_hotkey("Win+S").expect("Win+S");
+        assert_eq!(mods, 0x0008 | 0x4000);
+        assert_eq!(vk, 0x53, "'S'");
+    }
+
+    #[test]
+    fn empty_input_is_error() {
+        assert!(parse_hotkey("").is_err());
+        assert!(parse_hotkey("  ").is_err());
+    }
+
+    #[test]
+    fn modifier_only_is_error() {
+        assert!(parse_hotkey("Ctrl").is_err());
+        assert!(parse_hotkey("Ctrl+Alt").is_err());
+    }
+
+    #[test]
+    fn two_keys_is_error() {
+        assert!(parse_hotkey("Ctrl+A+B").is_err());
+    }
+
+    #[test]
+    fn unknown_key_is_error() {
+        assert!(parse_hotkey("Bogus").is_err());
+        assert!(parse_hotkey("Ctrl+Bogus").is_err());
+    }
+
+    #[test]
+    fn roundtrip_default_settings() {
+        let s = Settings::default();
+        let (mods, vk, label) = parse_hotkey(&s.hotkey_label).expect("label");
+        assert_eq!((s.hotkey_modifiers, s.hotkey_vk), (mods, vk));
+        assert_eq!(label, s.hotkey_label);
     }
 }

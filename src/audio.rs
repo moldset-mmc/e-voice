@@ -68,7 +68,13 @@ impl Recorder {
         )?;
         stream.play().map_err(|e| e.to_string())?;
 
-        Ok(Recorder { rate, stream: Some(stream), samples, failed, error })
+        Ok(Recorder {
+            rate,
+            stream: Some(stream),
+            samples,
+            failed,
+            error,
+        })
     }
 
     /// Останавливает захват и возвращает накопленные моно f32-сэмплы.

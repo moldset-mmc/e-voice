@@ -1,15 +1,15 @@
 mod audio;
 mod config;
 mod engine;
-mod segmentation;
-mod text_insert;
-mod gui;
-mod popup;
 mod float;
+mod glass;
+mod gui;
+mod install;
+mod popup;
+mod segmentation;
 mod settings;
 mod settings_dialog;
-mod glass;
-mod install;
+mod text_insert;
 
 use std::env;
 use std::path::PathBuf;
@@ -136,7 +136,7 @@ fn cmd_keyevents(args: &[String]) {
 }
 
 fn cmd_gui(args: &[String]) {
-    let cli_model = args.get(2).map(|s| PathBuf::from(s));
+    let cli_model = args.get(2).map(PathBuf::from);
     if let Err(e) = gui::run(cli_model.as_deref()) {
         eprintln!("ошибка GUI: {e}");
         std::process::exit(1);

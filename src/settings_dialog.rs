@@ -5,12 +5,11 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, HMENU,
-    LoadCursorW, LoadIconW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowTextW,
-    ShowWindow, WNDCLASSW, WINDOW_EX_STYLE, WINDOW_STYLE, BN_CLICKED, BS_PUSHBUTTON,
-    ES_AUTOHSCROLL, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, SW_HIDE,
-    SW_SHOW, WM_CLOSE, WM_COMMAND, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, LoadCursorW,
+    LoadIconW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+    BN_CLICKED, BS_PUSHBUTTON, ES_AUTOHSCROLL, HMENU, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR,
+    MB_OK, MESSAGEBOX_STYLE, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
+    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::settings;
@@ -155,6 +154,7 @@ fn ensure_dialog() -> HWND {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_child(
     hinstance: HINSTANCE,
     parent: HWND,
@@ -253,7 +253,10 @@ unsafe fn on_save(hwnd: HWND) {
 
     // Сначала применяем хоткей; при неудаче (занят) ничего не сохраняем.
     if !crate::gui::apply_hotkey(mods, vk) {
-        show_error(hwnd, "Эта горячая клавиша уже занята другой программой. Выберите другую.");
+        show_error(
+            hwnd,
+            "Эта горячая клавиша уже занята другой программой. Выберите другую.",
+        );
         return;
     }
 

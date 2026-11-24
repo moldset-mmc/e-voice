@@ -1,5 +1,9 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
+use sherpa_onnx::OfflineRecognizer;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -20,14 +24,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
+use crate::{audio, config, engine, text_insert};
+
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const ID_DICTATE: usize = 1001;
 const ID_EXIT: usize = 1002;
 
-/// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша.
-pub fn run(_model_dir: &Path) -> Result<(), String> {
+//: Максимальная длительность одной диктовки (как в speech_engine.py) — 10 минут.
+const MAX_DICTATION: Duration = Duration::from_secs(600);
+
+static RECOGNIZER: OnceLock<Arc<OfflineRecognizer>> = OnceLock::new();
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
+pub fn run(model_dir: &Path) -> Result<(), String> {
+    // Модель грузим один раз и делим между потоками (OfflineRecognizer — Send + Sync).
+    let recognizer = Arc::new(config::build_recognizer(model_dir));
+    let _ = RECOGNIZER.set(recognizer);
+
     unsafe {
         let class = w!("EVoiceTray");
         let hinstance = HINSTANCE(GetModuleHandleW(None).map_err(|e| e.to_string())?.0);
@@ -84,6 +101,63 @@ pub fn run(_model_dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Переключает диктовку: первое нажатие — старт, второе — остановка.
+fn toggle_dictation() {
+    if RECORDING.load(Ordering::SeqCst) {
+        STOP.store(true, Ordering::SeqCst);
+        eprintln!("[dict] остановка записи…");
+    } else {
+        start_dictation();
+    }
+}
+
+fn start_dictation() {
+    let Some(recognizer) = RECOGNIZER.get().cloned() else {
+        eprintln!("[dict] модель не загружена");
+        return;
+    };
+    let target = text_insert::foreground();
+    if target.0 == 0 {
+        eprintln!("[dict] нет окна для ввода");
+        return;
+    }
+
+    RECORDING.store(true, Ordering::SeqCst);
+    STOP.store(false, Ordering::SeqCst);
+    eprintln!("[dict] запись начата…");
+
+    std::thread::spawn(move || {
+        let text = record_and_decode(recognizer);
+        RECORDING.store(false, Ordering::SeqCst);
+        match text {
+            Ok(text) if text.is_empty() => eprintln!("[dict] распознанный текст пуст"),
+            Ok(text) => {
+                if let Err(e) = text_insert::insert_text_into(target, &text) {
+                    eprintln!("[dict] вставка не удалась ({e}); текст: {text}");
+                }
+            }
+            Err(e) => eprintln!("[dict] ошибка: {e}"),
+        }
+    });
+}
+
+/// Записывает до сигнала остановки (или до 10 минут), затем декодирует.
+fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, String> {
+    let mut recorder = audio::Recorder::start()?;
+    let rate = recorder.rate;
+
+    let deadline = Instant::now() + MAX_DICTATION;
+    while !STOP.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let samples = recorder.stop();
+    if (samples.len() as u32) < rate / 5 {
+        return Ok(String::new());
+    }
+    Ok(engine::transcribe(recognizer.as_ref(), &samples, rate as i32))
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -94,20 +168,20 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAY => {
             match lparam.0 as u32 {
                 WM_RBUTTONUP => unsafe { show_tray_menu(hwnd) },
-                WM_LBUTTONUP => eprintln!("[tray] клик — диктовка (заглушка)"),
+                WM_LBUTTONUP => toggle_dictation(),
                 _ => {}
             }
             LRESULT(0)
         }
         WM_HOTKEY => {
             if wparam.0 as i32 == HOTKEY_ID {
-                eprintln!("[hotkey] нажато — диктовка (заглушка)");
+                toggle_dictation();
             }
             LRESULT(0)
         }
         WM_COMMAND => {
             match (wparam.0 & 0xFFFF) as usize {
-                ID_DICTATE => eprintln!("[menu] начать диктовку (заглушка)"),
+                ID_DICTATE => toggle_dictation(),
                 ID_EXIT => {
                     let _ = unsafe { DestroyWindow(hwnd) };
                 }
@@ -128,7 +202,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         Ok(m) => m,
         Err(_) => return,
     };
-    let _ = AppendMenuW(menu, MF_STRING, ID_DICTATE, w!("Начать диктовку"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_DICTATE, w!("Начать/остановить диктовку"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
 
@@ -172,6 +246,7 @@ unsafe fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
 }
 
 unsafe fn cleanup(hwnd: HWND) {
+    STOP.store(true, Ordering::SeqCst);
     let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,

@@ -1,21 +1,41 @@
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, LoadCursorW, LoadIconW, RegisterClassW, SetForegroundWindow,
-    SetWindowPos, SetWindowTextW, ShowWindow, WNDCLASSW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_READONLY,
-    IDC_ARROW, IDI_APPLICATION, SW_HIDE, SW_SHOW, SWP_NOZORDER, WM_CLOSE, WM_SIZE, WS_CHILD,
-    WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateRoundRectRgn, GetStockObject, ScreenToClient, SetBkMode, SetTextColor, SetWindowRgn,
+    HDC, NULL_BRUSH, TRANSPARENT,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
+    HMENU, LoadCursorW, RegisterClassW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    ShowWindow, WNDCLASSW, WINDOW_EX_STYLE, WINDOW_STYLE, SET_WINDOW_POS_FLAGS, BN_CLICKED,
+    BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HTCAPTION,
+    IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_NCHITTEST, WS_CHILD, WS_HSCROLL, WS_POPUP, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
+};
+
+use crate::glass;
+
+const WIN_W: i32 = 560;
+const WIN_H: i32 = 360;
+const CORNER_RADIUS: i32 = 16;
+const DRAG_STRIP: i32 = 12;
+const TEXT_COLOR: u32 = 0x00_2F_26_17; // тёмный #17262F
+
+const ID_COPY: i32 = 301;
+const ID_CLOSE: i32 = 302;
 
 static POPUP_HWND: OnceLock<HWND> = OnceLock::new();
 static EDIT_HWND: OnceLock<HWND> = OnceLock::new();
 
-/// Показывает окно с распознанным текстом (создаёт его при первом вызове).
-/// Текст помещается в системный EDIT — его можно выделить и скопировать (Ctrl+C).
+/// Показывает стеклянное окно с распознанным текстом.
 pub fn show(text: &str) {
     let hwnd = ensure_popup();
     if hwnd.0 == 0 {
@@ -23,9 +43,19 @@ pub fn show(text: &str) {
     }
     unsafe {
         if let Some(edit) = EDIT_HWND.get() {
-            let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-            let _ = SetWindowTextW(*edit, PCWSTR(wide.as_ptr()));
+            set_text(*edit, text);
         }
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            (sw - WIN_W) / 2,
+            (sh - WIN_H) / 2,
+            0,
+            0,
+            SET_WINDOW_POS_FLAGS(SWP_NOSIZE.0 | SWP_NOZORDER.0),
+        );
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -42,9 +72,8 @@ fn ensure_popup() -> HWND {
             lpfnWndProc: Some(popup_wnd_proc),
             hInstance: hinstance,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             lpszClassName: class,
-            ..Default::default()
+            ..Default::default() // NULL-фон — стекло показывает акрил
         };
         RegisterClassW(&wc);
 
@@ -52,11 +81,11 @@ fn ensure_popup() -> HWND {
             WINDOW_EX_STYLE::default(),
             class,
             w!("EVoice — результат"),
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            560,
-            340,
+            WS_POPUP,
+            0,
+            0,
+            WIN_W,
+            WIN_H,
             None,
             None,
             hinstance,
@@ -66,19 +95,50 @@ fn ensure_popup() -> HWND {
             return hwnd;
         }
 
-        let edit = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
+        // Скруглённые углы + акрил; при неудаче акрила — мягкая полупрозрачность.
+        let rgn = CreateRoundRectRgn(0, 0, WIN_W + 1, WIN_H + 1, 2 * CORNER_RADIUS, 2 * CORNER_RADIUS);
+        let _ = SetWindowRgn(hwnd, rgn, true);
+        if !glass::apply_acrylic(hwnd) {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
+                hwnd, COLORREF(0), 232, windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
+            );
+        }
+
+        let edit = create_child(
+            hinstance,
+            hwnd,
             w!("EDIT"),
             PCWSTR::null(),
             edit_style(),
-            0,
-            0,
-            0,
-            0,
-            hwnd,
-            None,
+            12,
+            12,
+            WIN_W - 24,
+            WIN_H - 70,
+            ID_EDIT,
+        );
+        create_child(
             hinstance,
-            None,
+            hwnd,
+            w!("BUTTON"),
+            w!("Копировать"),
+            button_style(),
+            WIN_W - 220,
+            WIN_H - 44,
+            100,
+            28,
+            ID_COPY,
+        );
+        create_child(
+            hinstance,
+            hwnd,
+            w!("BUTTON"),
+            w!("Закрыть"),
+            button_style(),
+            WIN_W - 112,
+            WIN_H - 44,
+            100,
+            28,
+            ID_CLOSE,
         );
 
         let _ = POPUP_HWND.set(hwnd);
@@ -87,14 +147,49 @@ fn ensure_popup() -> HWND {
     }
 }
 
+const ID_EDIT: i32 = 300;
+
+unsafe fn create_child(
+    hinstance: HINSTANCE,
+    parent: HWND,
+    class: PCWSTR,
+    text: PCWSTR,
+    style: WINDOW_STYLE,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    id: i32,
+) -> HWND {
+    CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        class,
+        text,
+        style,
+        x,
+        y,
+        w,
+        h,
+        parent,
+        HMENU(id as isize),
+        hinstance,
+        None,
+    )
+}
+
 fn edit_style() -> WINDOW_STYLE {
     WINDOW_STYLE(
         WS_CHILD.0
             | WS_VISIBLE.0
             | WS_VSCROLL.0
             | WS_HSCROLL.0
-            | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_LEFT) as u32,
+            | WS_TABSTOP.0
+            | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL) as u32,
     )
+}
+
+fn button_style() -> WINDOW_STYLE {
+    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_PUSHBUTTON as u32)
 }
 
 unsafe extern "system" fn popup_wnd_proc(
@@ -104,11 +199,42 @@ unsafe extern "system" fn popup_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_SIZE => {
-            let w = (lparam.0 as u32 & 0xFFFF) as i32;
-            let h = ((lparam.0 as u32 >> 16) & 0xFFFF) as i32;
-            if let Some(edit) = EDIT_HWND.get() {
-                let _ = SetWindowPos(*edit, None, 0, 0, w, h, SWP_NOZORDER);
+        WM_NCHITTEST => {
+            let x = (lparam.0 as u16) as i16 as i32;
+            let y = ((lparam.0 as u32 >> 16) as u16) as i16 as i32;
+            let mut pt = windows::Win32::Foundation::POINT { x, y };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            if pt.y < DRAG_STRIP {
+                LRESULT(HTCAPTION as isize)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as isize);
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            let _ = SetTextColor(hdc, COLORREF(TEXT_COLOR));
+            let brush = GetStockObject(NULL_BRUSH);
+            LRESULT(brush.0)
+        }
+        WM_COMMAND => {
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            let id = (wparam.0 & 0xFFFF) as i32;
+            if code == BN_CLICKED {
+                match id {
+                    ID_COPY => {
+                        if let Some(edit) = EDIT_HWND.get() {
+                            let text = read_edit(*edit);
+                            if !text.is_empty() {
+                                copy_to_clipboard(hwnd, &text);
+                            }
+                        }
+                    }
+                    ID_CLOSE => {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    _ => {}
+                }
             }
             LRESULT(0)
         }
@@ -117,5 +243,37 @@ unsafe extern "system" fn popup_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn read_edit(hwnd: HWND) -> String {
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len + 1) as usize];
+    let n = GetWindowTextW(hwnd, &mut buf);
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+unsafe fn set_text(hwnd: HWND, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+}
+
+unsafe fn copy_to_clipboard(owner: HWND, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    if let Ok(hglobal) = GlobalAlloc(GHND, bytes) {
+        let ptr = GlobalLock(hglobal);
+        if !ptr.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes);
+            let _ = GlobalUnlock(hglobal);
+        }
+        let _ = OpenClipboard(owner);
+        let _ = EmptyClipboard();
+        // CF_UNICODETEXT = 13
+        let _ = SetClipboardData(13, HANDLE(hglobal.0 as isize));
+        let _ = CloseClipboard();
     }
 }

@@ -8,6 +8,7 @@ mod popup;
 mod float;
 mod settings;
 mod settings_dialog;
+mod glass;
 
 use std::env;
 use std::path::PathBuf;

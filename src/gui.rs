@@ -7,6 +7,7 @@ use sherpa_onnx::OfflineRecognizer;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
@@ -16,12 +17,14 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, LoadCursorW, LoadIconW, MessageBoxW,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, LoadCursorW,
+    LoadIconW, MessageBoxW,
     PostQuitMessage, PostMessageW, RegisterClassW, SetForegroundWindow, TrackPopupMenuEx,
     TranslateMessage, MSG, WNDCLASSW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK,
+    WINDOW_EX_STYLE, WINDOW_STYLE, EVENT_SYSTEM_FOREGROUND, IDC_ARROW, IDI_APPLICATION,
+    MB_ICONERROR, MB_OK,
     MESSAGEBOX_STYLE, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 use crate::{audio, config, engine, float, settings, text_insert};
@@ -30,21 +33,27 @@ const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_POPUP: u32 = WM_APP + 2;
+const WM_SHOW_ERROR: u32 = WM_APP + 3;
 const ID_DICTATE: usize = 1001;
 const ID_SETTINGS: usize = 1002;
 const ID_INSTALL: usize = 1003;
 const ID_EXIT: usize = 1004;
+const ID_SHOW_TEXT: usize = 1005;
 
 //: Максимальная длительность одной диктовки (как в speech_engine.py) — 10 минут.
 const MAX_DICTATION: Duration = Duration::from_secs(600);
 
 static RECOGNIZER: OnceLock<Arc<OfflineRecognizer>> = OnceLock::new();
 static RECORDING: AtomicBool = AtomicBool::new(false);
+static DECODING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+static DECODE_LOCK: Mutex<()> = Mutex::new(());
 static TRAY_HWND: OnceLock<HWND> = OnceLock::new();
 static LAST_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CURRENT_HOTKEY: Mutex<Option<(u32, u16)>> = Mutex::new(None);
+static LAST_TARGET: Mutex<Option<HWND>> = Mutex::new(None);
 
 /// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
 pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
@@ -122,6 +131,17 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
         add_tray_icon(hwnd)?;
         let _ = float::create(hinstance);
 
+        // Отслеживаем последнее внешнее окно переднего плана (цель вставки).
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+
         let mut msg = MSG::default();
         loop {
             let res = GetMessageW(&mut msg, None, 0, 0);
@@ -132,7 +152,7 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
             let _ = DispatchMessageW(&msg);
         }
 
-        cleanup(hwnd);
+        cleanup(hwnd, hook);
         Ok(())
     }
 }
@@ -147,12 +167,40 @@ pub(crate) fn toggle_dictation() {
     }
 }
 
+/// Считается ли окно нашим собственным (трей, кнопка, popup, настройки).
+fn is_own_window(hwnd: HWND) -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid == std::process::id()
+    }
+}
+
+/// Следит за сменой переднего окна и запоминает последнее ВНЕШНЕЕ окно — цель вставки.
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if hwnd.0 != 0 && !is_own_window(hwnd) {
+        *LAST_TARGET.lock().expect("target") = Some(hwnd);
+    }
+}
+
 fn start_dictation() {
     let Some(recognizer) = RECOGNIZER.get().cloned() else {
         eprintln!("[dict] модель не загружена");
         return;
     };
-    let target = text_insert::foreground();
+    // Цель: переднее окно, если оно внешнее; иначе — последнее известное внешнее.
+    let mut target = text_insert::foreground();
+    if target.0 == 0 || is_own_window(target) {
+        target = LAST_TARGET.lock().expect("target").unwrap_or_default();
+    }
     if target.0 == 0 {
         eprintln!("[dict] нет окна для ввода");
         return;
@@ -164,15 +212,15 @@ fn start_dictation() {
 
     std::thread::spawn(move || {
         let text = record_and_decode(recognizer);
-        RECORDING.store(false, Ordering::SeqCst);
         match text {
             Ok(text) if text.is_empty() => eprintln!("[dict] распознанный текст пуст"),
             Ok(text) => {
+                // Всегда сохраняем последнюю фразу — её можно открыть из меню трея.
+                *LAST_TEXT.lock().expect("last text") = Some(text.clone());
                 // Пробел в конце — разделитель, чтобы следующая фраза не склеивалась (как в Python).
                 let with_sep = format!("{text} ");
                 if let Err(e) = text_insert::insert_text_into(target, &with_sep) {
                     // Вставка не удалась — показываем текст в popup, чтобы не потерять.
-                    *LAST_TEXT.lock().expect("last text") = Some(text);
                     if let Some(tray) = TRAY_HWND.get() {
                         let _ = unsafe {
                             PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0))
@@ -181,26 +229,53 @@ fn start_dictation() {
                     eprintln!("[dict] вставка не удалась ({e}) — текст показан в окне");
                 }
             }
-            Err(e) => eprintln!("[dict] ошибка: {e}"),
+            Err(e) => {
+                // Ошибку микрофона показываем пользователю в окне.
+                *LAST_ERROR.lock().expect("last error") = Some(e);
+                if let Some(tray) = TRAY_HWND.get() {
+                    let _ = unsafe {
+                        PostMessageW(*tray, WM_SHOW_ERROR, WPARAM(0), LPARAM(0))
+                    };
+                }
+            }
         }
     });
 }
 
 /// Записывает до сигнала остановки (или до 10 минут), затем декодирует.
+/// Состояния разделены: RECORDING снимается по окончании захвата, DECODING — по окончании
+/// распознавания, поэтому следующую фразу можно начинать, пока идёт расшифровка.
 fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, String> {
     let mut recorder = audio::Recorder::start()?;
     let rate = recorder.rate;
 
     let deadline = Instant::now() + MAX_DICTATION;
-    while !STOP.load(Ordering::SeqCst) && Instant::now() < deadline {
+    while !STOP.load(Ordering::SeqCst)
+        && !recorder.is_failed()
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    let samples = recorder.stop();
-    if (samples.len() as u32) < rate / 5 {
-        return Ok(String::new());
-    }
-    Ok(engine::transcribe(recognizer.as_ref(), &samples, rate as i32))
+    // Захват окончен — новую запись можно начинать.
+    RECORDING.store(false, Ordering::SeqCst);
+    DECODING.store(true, Ordering::SeqCst);
+
+    let result = if let Some(err) = recorder.take_error() {
+        Err(format!("Микрофон отключился: {err}"))
+    } else {
+        let samples = recorder.stop();
+        if (samples.len() as u32) < rate / 5 {
+            Ok(String::new())
+        } else {
+            // Декоды сериализуем: распознаватель один на все потоки.
+            let _guard = DECODE_LOCK.lock().expect("decode lock");
+            Ok(engine::transcribe(recognizer.as_ref(), &samples, rate as i32))
+        }
+    };
+
+    DECODING.store(false, Ordering::SeqCst);
+    result
 }
 
 /// Показывает окно ошибки (для запуска без консоли).
@@ -291,11 +366,26 @@ unsafe extern "system" fn wnd_proc(
             crate::popup::show(&text);
             LRESULT(0)
         }
+        WM_SHOW_ERROR => {
+            let msg = LAST_ERROR.lock().expect("last error").clone().unwrap_or_default();
+            if !msg.is_empty() {
+                show_error_box(&msg);
+            }
+            LRESULT(0)
+        }
         WM_COMMAND => {
             match (wparam.0 & 0xFFFF) as usize {
                 ID_DICTATE => toggle_dictation(),
                 ID_SETTINGS => crate::settings_dialog::show(),
                 ID_INSTALL => do_install(),
+                ID_SHOW_TEXT => {
+                    let text = LAST_TEXT.lock().expect("last text").clone().unwrap_or_default();
+                    if text.is_empty() {
+                        show_error_box("Пока нет распознанного текста.");
+                    } else {
+                        crate::popup::show(&text);
+                    }
+                }
                 ID_EXIT => {
                     let _ = unsafe { DestroyWindow(hwnd) };
                 }
@@ -319,6 +409,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_STRING, ID_DICTATE, w!("Начать/остановить диктовку"));
     let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Настройки…"));
     let _ = AppendMenuW(menu, MF_STRING, ID_INSTALL, w!("Установить ярлыки…"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_SHOW_TEXT, w!("Показать последний результат"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
 
@@ -361,8 +452,9 @@ unsafe fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
     }
 }
 
-unsafe fn cleanup(hwnd: HWND) {
+unsafe fn cleanup(hwnd: HWND, hook: HWINEVENTHOOK) {
     STOP.store(true, Ordering::SeqCst);
+    let _ = UnhookWinEvent(hook);
     let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,

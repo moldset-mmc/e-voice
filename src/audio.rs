@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -36,6 +37,8 @@ pub struct Recorder {
     pub rate: u32,
     stream: Option<Stream>,
     samples: Arc<Mutex<Vec<f32>>>,
+    failed: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
 }
 
 impl Recorder {
@@ -52,16 +55,20 @@ impl Recorder {
         let stream_config: StreamConfig = config.into();
 
         let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let failed = Arc::new(AtomicBool::new(false));
+        let error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let stream = build_stream(
             &device,
             &stream_config,
             sample_format,
             channels,
             Arc::clone(&samples),
+            Arc::clone(&failed),
+            Arc::clone(&error),
         )?;
         stream.play().map_err(|e| e.to_string())?;
 
-        Ok(Recorder { rate, stream: Some(stream), samples })
+        Ok(Recorder { rate, stream: Some(stream), samples, failed, error })
     }
 
     /// Останавливает захват и возвращает накопленные моно f32-сэмплы.
@@ -69,6 +76,16 @@ impl Recorder {
         self.stream.take(); // дроп стрима останавливает и закрывает поток
         let mut guard = self.samples.lock().expect("samples lock");
         std::mem::take(&mut *guard)
+    }
+
+    /// Сбой потока (например, отключение микрофона во время записи).
+    pub fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    /// Текст последней ошибки потока, если она была.
+    pub fn take_error(&self) -> Option<String> {
+        self.error.lock().expect("error").clone()
     }
 }
 
@@ -78,16 +95,34 @@ fn build_stream(
     format: SampleFormat,
     channels: u16,
     samples: Arc<Mutex<Vec<f32>>>,
+    failed: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
 ) -> Result<Stream, String> {
     match format {
-        SampleFormat::F32 => build_stream_typed::<f32>(device, config, channels, samples),
-        SampleFormat::I16 => build_stream_typed::<i16>(device, config, channels, samples),
-        SampleFormat::U16 => build_stream_typed::<u16>(device, config, channels, samples),
-        SampleFormat::I32 => build_stream_typed::<i32>(device, config, channels, samples),
-        SampleFormat::U32 => build_stream_typed::<u32>(device, config, channels, samples),
-        SampleFormat::I8 => build_stream_typed::<i8>(device, config, channels, samples),
-        SampleFormat::U8 => build_stream_typed::<u8>(device, config, channels, samples),
-        SampleFormat::F64 => build_stream_typed::<f64>(device, config, channels, samples),
+        SampleFormat::F32 => {
+            build_stream_typed::<f32>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::I16 => {
+            build_stream_typed::<i16>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::U16 => {
+            build_stream_typed::<u16>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::I32 => {
+            build_stream_typed::<i32>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::U32 => {
+            build_stream_typed::<u32>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::I8 => {
+            build_stream_typed::<i8>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::U8 => {
+            build_stream_typed::<u8>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::F64 => {
+            build_stream_typed::<f64>(device, config, channels, samples, failed, error)
+        }
         other => Err(format!("неподдерживаемый формат сэмплов: {other:?}")),
     }
 }
@@ -97,12 +132,20 @@ fn build_stream_typed<T>(
     config: &StreamConfig,
     channels: u16,
     samples: Arc<Mutex<Vec<f32>>>,
+    failed: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
 ) -> Result<Stream, String>
 where
     T: SizedSample + Sample,
     f32: FromSample<T>,
 {
-    let err_fn = |e| eprintln!("ошибка аудиопотока: {e}");
+    let err_fn = move |e| {
+        // Запоминаем ошибку и помечаем сбой — контроллер завершит запись.
+        if let Ok(mut guard) = error.lock() {
+            *guard = Some(format!("{e}"));
+        }
+        failed.store(true, Ordering::SeqCst);
+    };
     let ch = channels as usize;
     device
         .build_input_stream(

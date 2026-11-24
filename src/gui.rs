@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sherpa_onnx::OfflineRecognizer;
@@ -18,7 +18,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, LoadCursorW, LoadIconW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, TrackPopupMenuEx, TranslateMessage, MSG, WNDCLASSW,
+    PostMessageW, RegisterClassW, SetForegroundWindow, TrackPopupMenuEx, TranslateMessage, MSG,
+    WNDCLASSW,
     WINDOW_EX_STYLE, WINDOW_STYLE, IDC_ARROW, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
     WM_LBUTTONUP, WM_RBUTTONUP,
@@ -29,6 +30,7 @@ use crate::{audio, config, engine, text_insert};
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
+const WM_SHOW_POPUP: u32 = WM_APP + 2;
 const ID_DICTATE: usize = 1001;
 const ID_EXIT: usize = 1002;
 
@@ -38,6 +40,8 @@ const MAX_DICTATION: Duration = Duration::from_secs(600);
 static RECOGNIZER: OnceLock<Arc<OfflineRecognizer>> = OnceLock::new();
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
+static TRAY_HWND: OnceLock<HWND> = OnceLock::new();
+static LAST_TEXT: Mutex<Option<String>> = Mutex::new(None);
 
 /// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
 pub fn run(model_dir: &Path) -> Result<(), String> {
@@ -78,6 +82,7 @@ pub fn run(model_dir: &Path) -> Result<(), String> {
         if hwnd.0 == 0 {
             return Err("CreateWindowExW failed".to_string());
         }
+        let _ = TRAY_HWND.set(hwnd);
 
         // Глобальная горячая клавиша Ctrl+Alt+Space (MOD_NOREPEAT — без автоповтора).
         let modifiers = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0);
@@ -133,7 +138,14 @@ fn start_dictation() {
             Ok(text) if text.is_empty() => eprintln!("[dict] распознанный текст пуст"),
             Ok(text) => {
                 if let Err(e) = text_insert::insert_text_into(target, &text) {
-                    eprintln!("[dict] вставка не удалась ({e}); текст: {text}");
+                    // Вставка не удалась — показываем текст в popup, чтобы не потерять.
+                    *LAST_TEXT.lock().expect("last text") = Some(text);
+                    if let Some(tray) = TRAY_HWND.get() {
+                        let _ = unsafe {
+                            PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0))
+                        };
+                    }
+                    eprintln!("[dict] вставка не удалась ({e}) — текст показан в окне");
                 }
             }
             Err(e) => eprintln!("[dict] ошибка: {e}"),
@@ -177,6 +189,11 @@ unsafe extern "system" fn wnd_proc(
             if wparam.0 as i32 == HOTKEY_ID {
                 toggle_dictation();
             }
+            LRESULT(0)
+        }
+        WM_SHOW_POPUP => {
+            let text = LAST_TEXT.lock().expect("last text").clone().unwrap_or_default();
+            crate::popup::show(&text);
             LRESULT(0)
         }
         WM_COMMAND => {

@@ -4,6 +4,7 @@ mod engine;
 mod segmentation;
 mod text_insert;
 mod gui;
+mod popup;
 
 use std::env;
 use std::path::PathBuf;

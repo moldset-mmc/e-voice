@@ -16,12 +16,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, LoadCursorW, LoadIconW, PostQuitMessage,
-    PostMessageW, RegisterClassW, SetForegroundWindow, TrackPopupMenuEx, TranslateMessage, MSG,
-    WNDCLASSW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, IDC_ARROW, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
-    WM_LBUTTONUP, WM_RBUTTONUP,
+    DispatchMessageW, GetCursorPos, GetMessageW, LoadCursorW, LoadIconW, MessageBoxW,
+    PostQuitMessage, PostMessageW, RegisterClassW, SetForegroundWindow, TrackPopupMenuEx,
+    TranslateMessage, MSG, WNDCLASSW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR, MB_OK,
+    MESSAGEBOX_STYLE, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+    WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 use crate::{audio, config, engine, float, settings, text_insert};
@@ -32,7 +32,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_POPUP: u32 = WM_APP + 2;
 const ID_DICTATE: usize = 1001;
 const ID_SETTINGS: usize = 1002;
-const ID_EXIT: usize = 1003;
+const ID_INSTALL: usize = 1003;
+const ID_EXIT: usize = 1004;
 
 //: Максимальная длительность одной диктовки (как в speech_engine.py) — 10 минут.
 const MAX_DICTATION: Duration = Duration::from_secs(600);
@@ -42,6 +43,7 @@ static RECORDING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static TRAY_HWND: OnceLock<HWND> = OnceLock::new();
 static LAST_TEXT: Mutex<Option<String>> = Mutex::new(None);
+static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
 pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
@@ -50,9 +52,10 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
         .map(|p| p.to_path_buf())
         .or_else(|| s.model_dir.clone())
         .unwrap_or_else(settings::default_model_dir);
+    let _ = MODEL_DIR.set(model_dir.clone());
 
     // Модель грузим один раз и делим между потоками (OfflineRecognizer — Send + Sync).
-    let recognizer = Arc::new(config::build_recognizer(&model_dir));
+    let recognizer = Arc::new(config::build_recognizer(&model_dir)?);
     let _ = RECOGNIZER.set(recognizer);
 
     unsafe {
@@ -181,6 +184,30 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
     Ok(engine::transcribe(recognizer.as_ref(), &samples, rate as i32))
 }
 
+/// Показывает окно ошибки (для запуска без консоли).
+pub(crate) fn show_error_box(msg: &str) {
+    unsafe {
+        let wide: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            w!("EVoice"),
+            MESSAGEBOX_STYLE(MB_OK.0 | MB_ICONERROR.0),
+        );
+    }
+}
+
+/// Устанавливает ярлыки (меню «Пуск» и рабочий стол) из работающего GUI.
+fn do_install() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let model_dir = MODEL_DIR.get().cloned().unwrap_or_else(settings::default_model_dir);
+    if let Err(e) = crate::install::install(&exe, &model_dir) {
+        show_error_box(&e);
+    }
+}
+
 /// Перерегистрирует глобальную горячую клавишу (применяется при смене в настройках).
 pub(crate) fn apply_hotkey(mods: u32, vk: u16) {
     if let Some(hwnd) = TRAY_HWND.get() {
@@ -221,6 +248,7 @@ unsafe extern "system" fn wnd_proc(
             match (wparam.0 & 0xFFFF) as usize {
                 ID_DICTATE => toggle_dictation(),
                 ID_SETTINGS => crate::settings_dialog::show(),
+                ID_INSTALL => do_install(),
                 ID_EXIT => {
                     let _ = unsafe { DestroyWindow(hwnd) };
                 }
@@ -243,6 +271,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     };
     let _ = AppendMenuW(menu, MF_STRING, ID_DICTATE, w!("Начать/остановить диктовку"));
     let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Настройки…"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_INSTALL, w!("Установить ярлыки…"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
 

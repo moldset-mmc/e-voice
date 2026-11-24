@@ -16,12 +16,20 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use sherpa_onnx::Wave;
+use windows::Win32::System::Console::FreeConsole;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        usage();
-        std::process::exit(2);
+        // Двойной щелчок по exe: запускаем GUI, прячем консольное окно.
+        unsafe {
+            let _ = FreeConsole();
+        }
+        if let Err(e) = gui::run(None) {
+            gui::show_error_box(&e);
+            std::process::exit(1);
+        }
+        return;
     }
     match args[1].as_str() {
         "transcribe" => cmd_transcribe(&args),
@@ -59,7 +67,13 @@ fn cmd_transcribe(args: &[String]) {
 
     let wave =
         Wave::read(wav_path.to_str().expect("utf-8 path")).expect("не удалось прочитать WAV");
-    let recognizer = config::build_recognizer(&model_dir);
+    let recognizer = match config::build_recognizer(&model_dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
     let text = engine::transcribe(&recognizer, wave.samples(), wave.sample_rate());
     println!("{text}");
 }
@@ -75,7 +89,13 @@ fn cmd_dict(args: &[String]) {
         seconds = args[4].parse().unwrap_or(10);
     }
 
-    let recognizer = config::build_recognizer(&model_dir);
+    let recognizer = match config::build_recognizer(&model_dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
     let mut recorder = audio::Recorder::start().expect("не удалось запустить захват микрофона");
     let rate = recorder.rate;
     eprintln!("запись {seconds} с при {rate} Гц… (Ctrl+C для остановки)");

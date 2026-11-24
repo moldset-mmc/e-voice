@@ -2,6 +2,7 @@ mod audio;
 mod config;
 mod engine;
 mod segmentation;
+mod text_insert;
 
 use std::env;
 use std::path::PathBuf;
@@ -19,6 +20,8 @@ fn main() {
         "transcribe" => cmd_transcribe(&args),
         "dict" => cmd_dict(&args),
         "devices" => audio::list_input_devices(),
+        "type" => cmd_type(&args),
+        "keyevents" => cmd_keyevents(&args),
         _ => {
             usage();
             std::process::exit(2);
@@ -31,6 +34,8 @@ fn usage() {
     eprintln!("  evoice transcribe <wav-файл> <каталог-модели>");
     eprintln!("  evoice dict <каталог-модели> [--seconds N]");
     eprintln!("  evoice devices");
+    eprintln!("  evoice type <текст>");
+    eprintln!("  evoice keyevents <текст>");
 }
 
 fn cmd_transcribe(args: &[String]) {
@@ -68,4 +73,28 @@ fn cmd_dict(args: &[String]) {
     eprintln!("записано {} сэмплов", samples.len());
     let text = engine::transcribe(&recognizer, &samples, rate as i32);
     println!("{text}");
+}
+
+fn cmd_type(args: &[String]) {
+    if args.len() < 3 {
+        usage();
+        std::process::exit(2);
+    }
+    let text = args[2..].join(" ");
+    let hwnd = text_insert::foreground();
+    if let Err(e) = text_insert::insert_text_into(hwnd, &text) {
+        eprintln!("ввод не выполнен: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn cmd_keyevents(args: &[String]) {
+    if args.len() < 3 {
+        usage();
+        std::process::exit(2);
+    }
+    let text = args[2..].join(" ");
+    for (vk, scan, flags) in text_insert::text_key_events(&text) {
+        println!("{vk:04X} {scan:04X} {flags:04X}");
+    }
 }

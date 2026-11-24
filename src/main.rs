@@ -3,6 +3,7 @@ mod config;
 mod engine;
 mod segmentation;
 mod text_insert;
+mod gui;
 
 use std::env;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ fn main() {
         "devices" => audio::list_input_devices(),
         "type" => cmd_type(&args),
         "keyevents" => cmd_keyevents(&args),
+        "gui" => cmd_gui(&args),
         _ => {
             usage();
             std::process::exit(2);
@@ -36,6 +38,7 @@ fn usage() {
     eprintln!("  evoice devices");
     eprintln!("  evoice type <текст>");
     eprintln!("  evoice keyevents <текст>");
+    eprintln!("  evoice gui <каталог-модели>");
 }
 
 fn cmd_transcribe(args: &[String]) {
@@ -96,5 +99,17 @@ fn cmd_keyevents(args: &[String]) {
     let text = args[2..].join(" ");
     for (vk, scan, flags) in text_insert::text_key_events(&text) {
         println!("{vk:04X} {scan:04X} {flags:04X}");
+    }
+}
+
+fn cmd_gui(args: &[String]) {
+    if args.len() < 3 {
+        usage();
+        std::process::exit(2);
+    }
+    let model_dir = PathBuf::from(&args[2]);
+    if let Err(e) = gui::run(&model_dir) {
+        eprintln!("ошибка GUI: {e}");
+        std::process::exit(1);
     }
 }

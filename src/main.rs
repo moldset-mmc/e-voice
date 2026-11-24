@@ -40,7 +40,7 @@ fn usage() {
     eprintln!("  evoice devices");
     eprintln!("  evoice type <текст>");
     eprintln!("  evoice keyevents <текст>");
-    eprintln!("  evoice gui <каталог-модели>");
+    eprintln!("  evoice gui [каталог-модели]");
 }
 
 fn cmd_transcribe(args: &[String]) {
@@ -105,11 +105,15 @@ fn cmd_keyevents(args: &[String]) {
 }
 
 fn cmd_gui(args: &[String]) {
-    if args.len() < 3 {
-        usage();
-        std::process::exit(2);
-    }
-    let model_dir = PathBuf::from(&args[2]);
+    let model_dir = if args.len() >= 3 {
+        PathBuf::from(&args[2])
+    } else {
+        // По умолчанию модель ищется рядом с исполняемым файлом.
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("models").join("gigaam-v3")))
+            .unwrap_or_else(|| PathBuf::from("models/gigaam-v3"))
+    };
     if let Err(e) = gui::run(&model_dir) {
         eprintln!("ошибка GUI: {e}");
         std::process::exit(1);

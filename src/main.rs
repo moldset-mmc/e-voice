@@ -5,6 +5,7 @@ mod segmentation;
 mod text_insert;
 mod gui;
 mod popup;
+mod float;
 
 use std::env;
 use std::path::PathBuf;

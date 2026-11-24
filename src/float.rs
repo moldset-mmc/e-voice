@@ -1,0 +1,126 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use windows::core::w;
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, GetWindowRect, LoadCursorW,
+    RegisterClassW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WNDCLASSW,
+    WINDOW_EX_STYLE, SET_WINDOW_POS_FLAGS, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+const FLOAT_SIZE: i32 = 44;
+const FLOAT_COLOR: u32 = 0x00_C8_78_28; // COLORREF (BGR): стальной синий
+
+static DOWN: AtomicBool = AtomicBool::new(false);
+static MOVED: AtomicBool = AtomicBool::new(false);
+static OFFSET: Mutex<(i32, i32)> = Mutex::new((0, 0));
+
+/// Создаёт и показывает плавающую кнопку: клик — диктовка, перетаскивание — перемещение.
+/// WS_EX_NOACTIVATE не отнимает фокус у приложения пользователя, поэтому целевое окно
+/// для вставки текста остаётся корректным.
+pub fn create(hinstance: HINSTANCE) -> HWND {
+    unsafe {
+        let class = w!("EVoiceFloat");
+        let brush = CreateSolidBrush(COLORREF(FLOAT_COLOR));
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(float_wnd_proc),
+            hInstance: hinstance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: brush,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(
+                WS_EX_LAYERED.0 | WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0,
+            ),
+            class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            FLOAT_SIZE,
+            FLOAT_SIZE,
+            None,
+            None,
+            hinstance,
+            None,
+        );
+        if hwnd.0 == 0 {
+            return hwnd;
+        }
+
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 210, LWA_ALPHA);
+
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let x = sw - FLOAT_SIZE - 24;
+        let y = sh - FLOAT_SIZE - 80;
+        let _ = SetWindowPos(hwnd, None, x, y, FLOAT_SIZE, FLOAT_SIZE, SWP_NOZORDER);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        hwnd
+    }
+}
+
+unsafe extern "system" fn float_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rect);
+            *OFFSET.lock().expect("offset") = (pt.x - rect.left, pt.y - rect.top);
+            DOWN.store(true, Ordering::SeqCst);
+            MOVED.store(false, Ordering::SeqCst);
+            let _ = SetCapture(hwnd);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if DOWN.load(Ordering::SeqCst) {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let (dx, dy) = *OFFSET.lock().expect("offset");
+                let nx = pt.x - dx;
+                let ny = pt.y - dy;
+                let mut rect = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut rect);
+                if (nx - rect.left).abs() > 3 || (ny - rect.top).abs() > 3 {
+                    MOVED.store(true, Ordering::SeqCst);
+                }
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    nx,
+                    ny,
+                    0,
+                    0,
+                    SET_WINDOW_POS_FLAGS(SWP_NOSIZE.0 | SWP_NOZORDER.0),
+                );
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            if DOWN.load(Ordering::SeqCst) {
+                DOWN.store(false, Ordering::SeqCst);
+                if !MOVED.load(Ordering::SeqCst) {
+                    crate::gui::toggle_dictation();
+                }
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

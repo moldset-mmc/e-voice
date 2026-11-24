@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
-use crate::{audio, config, engine, text_insert};
+use crate::{audio, config, engine, float, text_insert};
 
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
@@ -90,6 +90,7 @@ pub fn run(model_dir: &Path) -> Result<(), String> {
             .map_err(|e| format!("горячая клавиша занята: {e}"))?;
 
         add_tray_icon(hwnd)?;
+        let _ = float::create(hinstance);
 
         let mut msg = MSG::default();
         loop {
@@ -107,7 +108,7 @@ pub fn run(model_dir: &Path) -> Result<(), String> {
 }
 
 /// Переключает диктовку: первое нажатие — старт, второе — остановка.
-fn toggle_dictation() {
+pub(crate) fn toggle_dictation() {
     if RECORDING.load(Ordering::SeqCst) {
         STOP.store(true, Ordering::SeqCst);
         eprintln!("[dict] остановка записи…");

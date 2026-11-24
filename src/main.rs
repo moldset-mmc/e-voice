@@ -6,6 +6,8 @@ mod text_insert;
 mod gui;
 mod popup;
 mod float;
+mod settings;
+mod settings_dialog;
 
 use std::env;
 use std::path::PathBuf;
@@ -105,16 +107,8 @@ fn cmd_keyevents(args: &[String]) {
 }
 
 fn cmd_gui(args: &[String]) {
-    let model_dir = if args.len() >= 3 {
-        PathBuf::from(&args[2])
-    } else {
-        // По умолчанию модель ищется рядом с исполняемым файлом.
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|p| p.join("models").join("gigaam-v3")))
-            .unwrap_or_else(|| PathBuf::from("models/gigaam-v3"))
-    };
-    if let Err(e) = gui::run(&model_dir) {
+    let cli_model = args.get(2).map(|s| PathBuf::from(s));
+    if let Err(e) = gui::run(cli_model.as_deref()) {
         eprintln!("ошибка GUI: {e}");
         std::process::exit(1);
     }

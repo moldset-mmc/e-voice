@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -8,8 +8,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    VK_SPACE,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
@@ -25,14 +24,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
-use crate::{audio, config, engine, float, text_insert};
+use crate::{audio, config, engine, float, settings, text_insert};
 
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_POPUP: u32 = WM_APP + 2;
 const ID_DICTATE: usize = 1001;
-const ID_EXIT: usize = 1002;
+const ID_SETTINGS: usize = 1002;
+const ID_EXIT: usize = 1003;
 
 //: Максимальная длительность одной диктовки (как в speech_engine.py) — 10 минут.
 const MAX_DICTATION: Duration = Duration::from_secs(600);
@@ -44,9 +44,15 @@ static TRAY_HWND: OnceLock<HWND> = OnceLock::new();
 static LAST_TEXT: Mutex<Option<String>> = Mutex::new(None);
 
 /// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
-pub fn run(model_dir: &Path) -> Result<(), String> {
+pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
+    let s = settings::load();
+    let model_dir: PathBuf = cli_model_dir
+        .map(|p| p.to_path_buf())
+        .or_else(|| s.model_dir.clone())
+        .unwrap_or_else(settings::default_model_dir);
+
     // Модель грузим один раз и делим между потоками (OfflineRecognizer — Send + Sync).
-    let recognizer = Arc::new(config::build_recognizer(model_dir));
+    let recognizer = Arc::new(config::build_recognizer(&model_dir));
     let _ = RECOGNIZER.set(recognizer);
 
     unsafe {
@@ -84,10 +90,14 @@ pub fn run(model_dir: &Path) -> Result<(), String> {
         }
         let _ = TRAY_HWND.set(hwnd);
 
-        // Глобальная горячая клавиша Ctrl+Alt+Space (MOD_NOREPEAT — без автоповтора).
-        let modifiers = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0);
-        RegisterHotKey(hwnd, HOTKEY_ID, modifiers, VK_SPACE.0 as u32)
-            .map_err(|e| format!("горячая клавиша занята: {e}"))?;
+        // Глобальная горячая клавиша из настроек (по умолчанию Ctrl+Alt+Space).
+        RegisterHotKey(
+            hwnd,
+            HOTKEY_ID,
+            HOT_KEY_MODIFIERS(s.hotkey_modifiers),
+            s.hotkey_vk as u32,
+        )
+        .map_err(|e| format!("горячая клавиша занята: {e}"))?;
 
         add_tray_icon(hwnd)?;
         let _ = float::create(hinstance);
@@ -171,6 +181,16 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
     Ok(engine::transcribe(recognizer.as_ref(), &samples, rate as i32))
 }
 
+/// Перерегистрирует глобальную горячую клавишу (применяется при смене в настройках).
+pub(crate) fn apply_hotkey(mods: u32, vk: u16) {
+    if let Some(hwnd) = TRAY_HWND.get() {
+        unsafe {
+            let _ = UnregisterHotKey(*hwnd, HOTKEY_ID);
+            let _ = RegisterHotKey(*hwnd, HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk as u32);
+        }
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -200,6 +220,7 @@ unsafe extern "system" fn wnd_proc(
         WM_COMMAND => {
             match (wparam.0 & 0xFFFF) as usize {
                 ID_DICTATE => toggle_dictation(),
+                ID_SETTINGS => crate::settings_dialog::show(),
                 ID_EXIT => {
                     let _ = unsafe { DestroyWindow(hwnd) };
                 }
@@ -221,6 +242,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         Err(_) => return,
     };
     let _ = AppendMenuW(menu, MF_STRING, ID_DICTATE, w!("Начать/остановить диктовку"));
+    let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Настройки…"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
 

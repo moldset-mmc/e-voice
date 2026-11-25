@@ -4,15 +4,16 @@ use std::sync::Mutex;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateEllipticRgn, CreateSolidBrush, DeleteObject, HGDIOBJ, InvalidateRect, SetWindowRgn,
+    CreateEllipticRgn, CreateSolidBrush, DeleteObject, InvalidateRect, SetWindowRgn, HGDIOBJ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, GetWindowRect, LoadCursorW,
-    RegisterClassW, SetClassLongPtrW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    GCLP_HBRBACKGROUND, IDC_ARROW, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PostMessageW, RegisterClassW, SetClassLongPtrW, SetLayeredWindowAttributes, SetWindowPos,
+    ShowWindow, GCLP_HBRBACKGROUND, IDC_ARROW, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_COMMAND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLOAT_SIZE: i32 = 44;
@@ -32,7 +33,11 @@ pub fn set_recording(on: bool) {
     if h == 0 {
         return;
     }
-    let color = if on { FLOAT_COLOR_RECORDING } else { FLOAT_COLOR };
+    let color = if on {
+        FLOAT_COLOR_RECORDING
+    } else {
+        FLOAT_COLOR
+    };
     unsafe {
         let brush = CreateSolidBrush(COLORREF(color));
         let old = BG_BRUSH.swap(brush.0 as isize, Ordering::SeqCst);
@@ -151,6 +156,19 @@ unsafe extern "system" fn float_wnd_proc(
                 if !MOVED.load(Ordering::SeqCst) {
                     crate::gui::toggle_dictation();
                 }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            // Правый клик — меню (настройки, установка, выход) даже без иконки в трее.
+            let _ = ReleaseCapture();
+            crate::gui::show_float_menu(hwnd);
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            // Пункт меню кнопки обрабатывает окно трея (там вся логика).
+            if let Some(tray) = crate::gui::tray_hwnd() {
+                let _ = PostMessageW(tray, WM_COMMAND, wparam, lparam);
             }
             LRESULT(0)
         }

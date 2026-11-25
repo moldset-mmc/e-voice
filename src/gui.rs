@@ -511,6 +511,50 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 }
 
+/// Окно трея (для пересылки команд от кнопки, если иконка трея недоступна).
+pub(crate) fn tray_hwnd() -> Option<HWND> {
+    TRAY_HWND.get().copied()
+}
+
+/// Показывает контекстное меню у плавающей кнопки (правый клик).
+/// Команда уходит в окно трея — там вся логика.
+pub(crate) fn show_float_menu(hwnd: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_DICTATE,
+            w!("Начать/остановить диктовку"),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Настройки…"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_INSTALL, w!("Установить ярлыки…"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_SHOW_TEXT,
+            w!("Показать последний результат"),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenuEx(
+            menu,
+            TPM_RIGHTBUTTON.0 | TPM_BOTTOMALIGN.0 | TPM_LEFTALIGN.0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+    }
+}
+
 unsafe fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
     let icon = LoadIconW(None, IDI_APPLICATION).map_err(|e| e.to_string())?;
     let mut tip = [0u16; 128];

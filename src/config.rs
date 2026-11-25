@@ -60,11 +60,17 @@ pub fn build_recognizer(model_dir: &Path) -> Result<OfflineRecognizer, String> {
 mod tests {
     use super::*;
 
+    fn test_root() -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn check_model_files_reports_missing() {
-        let dir =
-            std::env::temp_dir().join(format!("evoice_test_model_missing_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = test_root().join(format!("model_missing_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("encoder.int8.onnx"), b"x").unwrap();
@@ -78,9 +84,7 @@ mod tests {
 
     #[test]
     fn check_model_files_ok_when_complete() {
-        let dir =
-            std::env::temp_dir().join(format!("evoice_test_model_full_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = test_root().join(format!("model_full_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for f in [

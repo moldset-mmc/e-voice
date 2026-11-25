@@ -167,7 +167,10 @@ mod tests {
 
     #[test]
     fn same_file_detects_same_and_different_paths() {
-        let dir = std::env::temp_dir().join(format!("evoice_test_samefile_{}", std::process::id()));
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp")
+            .join(format!("evoice_test_samefile_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

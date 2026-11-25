@@ -77,9 +77,11 @@ mod tests {
     }
 
     fn test_path(name: &str) -> std::path::PathBuf {
-        let base = std::env::temp_dir();
-        let _ = std::fs::create_dir_all(&base);
-        base.join(format!("{}_{}", name, std::process::id()))
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp");
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join(format!("{}_{}", name, std::process::id()))
     }
 
     #[test]

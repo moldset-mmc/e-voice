@@ -143,7 +143,7 @@ fn cmd_keyevents(args: &[String]) {
         std::process::exit(2);
     }
     let text = args[2..].join(" ");
-    for (vk, scan, flags) in text_insert::text_key_events(&text) {
+    for (scan, vk, flags) in text_insert::text_key_events(&text) {
         println!("{vk:04X} {scan:04X} {flags:04X}");
     }
 }

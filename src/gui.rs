@@ -164,6 +164,18 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// Диагностический журнал диктовки: %TEMP%\evoice.log (eprintln в GUI-сборке теряется).
+pub(crate) fn log_line(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::temp_dir().join("evoice.log"))
+    {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
 /// Переключает диктовку: первое нажатие — старт, второе — остановка.
 pub(crate) fn toggle_dictation() {
     if RECORDING.load(Ordering::SeqCst) {
@@ -209,9 +221,10 @@ fn start_dictation() {
         target = LAST_TARGET.lock().expect("target").unwrap_or_default();
     }
     if target.0 == 0 {
-        eprintln!("[dict] нет окна для ввода");
+        log_line("start: НЕТ ЦЕЛИ для вставки");
         return;
     }
+    log_line(&format!("start: target={:?}", target));
 
     RECORDING.store(true, Ordering::SeqCst);
     STOP.store(false, Ordering::SeqCst);
@@ -221,18 +234,31 @@ fn start_dictation() {
     std::thread::spawn(move || {
         let text = record_and_decode(recognizer);
         match text {
-            Ok(text) if text.is_empty() => eprintln!("[dict] распознанный текст пуст"),
+            Ok(text) if text.is_empty() => {
+                // Не молчим: сообщаем пользователю, что речь не распознана.
+                *LAST_ERROR.lock().expect("last error") = Some(
+                    "Речь не распознана.\n\nПроверьте, что микрофон не выключен и не приглушён, и говорите ближе к нему. Параметры Windows → Конфиденциальность → Микрофон: «Разрешить классическим приложениям»."
+                        .to_string(),
+                );
+                if let Some(tray) = TRAY_HWND.get() {
+                    let _ = unsafe { PostMessageW(*tray, WM_SHOW_ERROR, WPARAM(0), LPARAM(0)) };
+                }
+            }
             Ok(text) => {
+                log_line(&format!("decode: text_len={} «{}»", text.len(), text));
                 // Всегда сохраняем последнюю фразу — её можно открыть из меню трея.
                 *LAST_TEXT.lock().expect("last text") = Some(text.clone());
                 // Пробел в конце — разделитель, чтобы следующая фраза не склеивалась (как в Python).
                 let with_sep = format!("{text} ");
                 if let Err(e) = text_insert::insert_text_into(target, &with_sep) {
+                    log_line(&format!("insert: ОШИБКА {e}"));
                     // Вставка не удалась — показываем текст в popup, чтобы не потерять.
                     if let Some(tray) = TRAY_HWND.get() {
                         let _ = unsafe { PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0)) };
                     }
                     eprintln!("[dict] вставка не удалась ({e}) — текст показан в окне");
+                } else {
+                    log_line("insert: OK");
                 }
             }
             Err(e) => {
@@ -273,9 +299,17 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
     DECODING.store(true, Ordering::SeqCst);
 
     let result = if let Some(err) = recorder.take_error() {
+        log_line(&format!("capture error: {err}"));
         Err(format!("Микрофон отключился: {err}"))
     } else {
         let samples = recorder.stop();
+        let peak = samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        log_line(&format!(
+            "capture: samples={} sec={:.2} peak={:.4}",
+            samples.len(),
+            samples.len() as f32 / rate as f32,
+            peak
+        ));
         if (samples.len() as u32) < rate / 5 {
             Ok(String::new())
         } else {

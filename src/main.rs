@@ -119,7 +119,8 @@ fn cmd_dict(args: &[String]) {
     eprintln!("запись {seconds} с при {rate} Гц… (Ctrl+C для остановки)");
     std::thread::sleep(Duration::from_secs(seconds));
     let samples = recorder.stop();
-    eprintln!("записано {} сэмплов", samples.len());
+    let peak = samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    eprintln!("записано {} сэмплов, пик {:.4}", samples.len(), peak);
     let text = engine::transcribe(&recognizer, &samples, rate as i32);
     println!("{text}");
 }

@@ -109,6 +109,13 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
         }
         let _ = TRAY_HWND.set(hwnd);
 
+        // Сначала интерфейс: трей и плавающая кнопка — независимо от горячей клавиши.
+        // Отказ добавления иконки в трей НЕ фатален: кнопка и клавиша продолжают работать.
+        if let Err(e) = add_tray_icon(hwnd) {
+            eprintln!("[tray] {e}");
+        }
+        let _ = float::create(hinstance);
+
         // Глобальная горячая клавиша из настроек (по умолчанию Ctrl+Alt+Space).
         // При конфликте программа продолжает работать (без клавиши) — настройки доступны из трея.
         let hotkey_ok = RegisterHotKey(
@@ -124,13 +131,12 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
             None
         };
         if !hotkey_ok {
-            show_error_box(
-                "Горячая клавиша занята другой программой.\n\nПрограмма запущена, но диктовка по клавише недоступна. Откройте меню трея → «Настройки…» и выберите другое сочетание.",
+            // Предупреждение покажем после запуска цикла сообщений, не блокируя интерфейс.
+            *LAST_ERROR.lock().expect("last error") = Some(
+                "Горячая клавиша занята другой программой.\n\nПрограмма запущена, но диктовка по клавише недоступна. Откройте меню трея → «Настройки…» и выберите другое сочетание.".to_string(),
             );
+            let _ = PostMessageW(hwnd, WM_SHOW_ERROR, WPARAM(0), LPARAM(0));
         }
-
-        add_tray_icon(hwnd)?;
-        let _ = float::create(hinstance);
 
         // Отслеживаем последнее внешнее окно переднего плана (цель вставки).
         let hook = SetWinEventHook(
@@ -472,11 +478,17 @@ unsafe fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
         szTip: tip,
         ..Default::default()
     };
-    if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-        Ok(())
-    } else {
-        Err("не удалось добавить иконку в трей".to_string())
+    // Область уведомлений может быть не готова сразу после входа в систему —
+    // повторяем несколько раз.
+    for attempt in 0..6 {
+        if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+            return Ok(());
+        }
+        if attempt < 5 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
+    Err("не удалось добавить иконку в трей".to_string())
 }
 
 unsafe fn cleanup(hwnd: HWND, hook: HWINEVENTHOOK) {

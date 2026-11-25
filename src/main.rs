@@ -10,12 +10,12 @@ mod segmentation;
 mod settings;
 mod settings_dialog;
 mod text_insert;
+mod wav;
 
 use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sherpa_onnx::Wave;
 use windows::Win32::System::Console::FreeConsole;
 
 fn main() {
@@ -58,17 +58,18 @@ fn usage() {
 }
 
 fn cmd_transcribe(args: &[String]) {
-    if args.len() < 4 {
+    if args.len() != 4 {
         usage();
         std::process::exit(2);
     }
     let wav_path = PathBuf::from(&args[2]);
     let model_dir = PathBuf::from(&args[3]);
 
-    let wave = match Wave::read(&wav_path.to_string_lossy()) {
-        Some(w) => w,
-        None => {
-            eprintln!("Не удалось прочитать WAV-файл: {}", wav_path.display());
+    // Читаем WAV сами (сведение стерео к моно, проверка PCM16).
+    let (samples, rate) = match wav::read_wav_mono(&wav_path) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("{e}");
             std::process::exit(1);
         }
     };
@@ -79,7 +80,7 @@ fn cmd_transcribe(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let text = engine::transcribe(&recognizer, wave.samples(), wave.sample_rate());
+    let text = engine::transcribe(&recognizer, &samples, rate as i32);
     println!("{text}");
 }
 
@@ -91,7 +92,13 @@ fn cmd_dict(args: &[String]) {
     let model_dir = PathBuf::from(&args[2]);
     let mut seconds: u64 = 10;
     if args.len() >= 5 && args[3] == "--seconds" {
-        seconds = args[4].parse().unwrap_or(10).min(600);
+        match args[4].parse::<u64>() {
+            Ok(n) => seconds = n.min(600),
+            Err(_) => {
+                eprintln!("неверное значение --seconds: {}", args[4]);
+                std::process::exit(2);
+            }
+        }
     }
 
     let recognizer = match config::build_recognizer(&model_dir) {
@@ -101,7 +108,13 @@ fn cmd_dict(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let mut recorder = audio::Recorder::start().expect("не удалось запустить захват микрофона");
+    let mut recorder = match audio::Recorder::start() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("не удалось запустить захват микрофона: {e}");
+            std::process::exit(1);
+        }
+    };
     let rate = recorder.rate;
     eprintln!("запись {seconds} с при {rate} Гц… (Ctrl+C для остановки)");
     std::thread::sleep(Duration::from_secs(seconds));

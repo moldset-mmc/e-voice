@@ -232,24 +232,21 @@ unsafe fn on_save(hwnd: HWND) {
         }
     };
 
-    // Проверяем каталог модели до сохранения, чтобы опечатка не заблокировала запуск.
+    // Проверяем ПОЛНЫЙ комплект модели до сохранения, чтобы не заблокировать запуск.
     let model_dir = if model.trim().is_empty() {
         None
     } else {
         Some(PathBuf::from(model.trim()))
     };
     if let Some(dir) = &model_dir {
-        if !dir.join("encoder.int8.onnx").is_file() {
-            show_error(
-                hwnd,
-                &format!(
-                    "В указанном каталоге нет модели (encoder.int8.onnx не найден):\n{}",
-                    dir.display()
-                ),
-            );
+        if let Err(e) = crate::config::check_model_files(dir) {
+            show_error(hwnd, &format!("{e}\n\nКаталог: {}", dir.display()));
             return;
         }
     }
+
+    // Прежние значения — для отката, если запись настроек не удастся.
+    let old = settings::load();
 
     // Сначала применяем хоткей; при неудаче (занят) ничего не сохраняем.
     if !crate::gui::apply_hotkey(mods, vk) {
@@ -268,6 +265,8 @@ unsafe fn on_save(hwnd: HWND) {
     };
 
     if let Err(e) = settings::save(&s) {
+        // Откат: возвращаем прежнюю горячую клавишу.
+        crate::gui::apply_hotkey(old.hotkey_modifiers, old.hotkey_vk);
         show_error(hwnd, &format!("Не удалось сохранить настройки: {e}"));
         return;
     }

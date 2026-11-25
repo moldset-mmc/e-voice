@@ -2,19 +2,41 @@ use std::path::Path;
 
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
 
+/// Проверяет полный комплект модели: encoder, decoder, joiner, tokens.
+pub fn check_model_files(dir: &Path) -> Result<(), String> {
+    let required = [
+        "encoder.int8.onnx",
+        "decoder.onnx",
+        "joiner.onnx",
+        "tokens.txt",
+    ];
+    let missing: Vec<&str> = required
+        .iter()
+        .filter(|n| !dir.join(n).is_file())
+        .copied()
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Модель неполная: отсутствуют {}.",
+            missing.join(", ")
+        ))
+    }
+}
+
 /// Собирает офлайн-распознаватель GigaAM (NeMo transducer) из каталога модели.
 pub fn build_recognizer(model_dir: &Path) -> Result<OfflineRecognizer, String> {
-    let encoder = model_dir.join("encoder.int8.onnx");
-    if !encoder.exists() {
-        return Err(format!(
-            "Модель распознавания не найдена в «{}».\n\nПроверьте, что папка models/gigaam-v3 лежит рядом с программой.",
-            model_dir.display()
-        ));
-    }
+    check_model_files(model_dir)?;
 
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.transducer = OfflineTransducerModelConfig {
-        encoder: Some(encoder.to_string_lossy().into_owned()),
+        encoder: Some(
+            model_dir
+                .join("encoder.int8.onnx")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         decoder: Some(
             model_dir
                 .join("decoder.onnx")

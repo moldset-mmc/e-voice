@@ -243,7 +243,15 @@ fn start_dictation() {
 /// Состояния разделены: RECORDING снимается по окончании захвата, DECODING — по окончании
 /// распознавания, поэтому следующую фразу можно начинать, пока идёт расшифровка.
 fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, String> {
-    let mut recorder = audio::Recorder::start()?;
+    let mut recorder = match audio::Recorder::start() {
+        Ok(r) => r,
+        Err(e) => {
+            // Открытие микрофона не удалось — снимаем состояние записи,
+            // чтобы следующее нажатие могло начать новую запись.
+            RECORDING.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
     let rate = recorder.rate;
 
     let deadline = Instant::now() + MAX_DICTATION;

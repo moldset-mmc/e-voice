@@ -16,6 +16,7 @@
 | ONNX Runtime                 | MIT (Microsoft)             | исполнение ONNX-модели (статика) |
 | Rust (стандартная библиотека)| MIT OR Apache-2.0           | стандартная библиотека языка     |
 | Microsoft CRT (static /MT)   | лицензия VS Build Tools     | рантайм C, вшит статически       |
+| KISS FFT                     | BSD-3-Clause                | БПФ, вшит в sherpa-onnx (статика)|
 
 Источники:
   sherpa-onnx  https://github.com/k2-fsa/sherpa-onnx
@@ -29,10 +30,10 @@
 ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, CC0, Unlicense, 0BSD). Копилефтных
 лицензий (GPL/LGPL/AGPL) нет. Сводка по лицензиям:
 
-  MIT OR Apache-2.0 ................. 65
+  MIT OR Apache-2.0 ................. 64
   Unicode-3.0 ....................... 18
   Apache-2.0 OR MIT ................. 10
-  Apache-2.0 ........................  5
+  Apache-2.0 ........................  6
   MIT ...............................  5
   MIT/Apache-2.0 ....................  3
   BSD-3-Clause ......................  3
@@ -51,7 +52,7 @@ ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, CC0, Unlicense, 0BSD). Копиле
   Zlib ..............................  1
 
 Ключевые крейты:
-  cpal          MIT OR Apache-2.0 — захват звука (WASAPI)
+  cpal          Apache-2.0 — захват звука (WASAPI)
   windows-rs    MIT OR Apache-2.0 — доступ к Win32 API
   dasp_sample   MIT OR Apache-2.0 — типы аудио-сэмплов
   ring          ISC (+ компоненты BoringSSL/OpenSSL) — криптография для TLS

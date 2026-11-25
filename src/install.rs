@@ -15,12 +15,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Устанавливает EVoice в %LOCALAPPDATA%\EVoice, создаёт ярлыки и показывает приветствие.
 pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
-    // Проверяем комплект модели до установки — без модели программа бесполезна.
-    if !model_dir.join("encoder.int8.onnx").is_file() {
-        return Err(format!(
-            "Модель распознавания не найдена в «{}».\n\nУстановка прервана: положите папку models/gigaam-v3 рядом с программой.",
-            model_dir.display()
-        ));
+    // Проверяем ПОЛНЫЙ комплект модели до установки — без модели программа бесполезна.
+    if let Err(e) = crate::config::check_model_files(model_dir) {
+        return Err(format!("{e}\n\nКаталог: {}", model_dir.display()));
     }
 
     let target_dir = local_appdata_dir().join("EVoice");
@@ -33,7 +30,10 @@ pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
     }
 
     // Модель и сопроводительные файлы (лицензии, THIRD_PARTY).
-    copy_dir(model_dir, &target_dir.join("models").join("gigaam-v3"))?;
+    let model_target = target_dir.join("models").join("gigaam-v3");
+    if !same_file(model_dir, &model_target) {
+        copy_dir(model_dir, &model_target)?;
+    }
     if let Some(parent) = source_exe.parent() {
         for name in ["LICENSE", "THIRD_PARTY.txt"] {
             let src = parent.join(name);

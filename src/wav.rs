@@ -76,10 +76,16 @@ mod tests {
         w
     }
 
+    fn test_path(name: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir();
+        let _ = std::fs::create_dir_all(&base);
+        base.join(format!("{}_{}", name, std::process::id()))
+    }
+
     #[test]
     fn mono_wav_reads_samples() {
         let wav = wav_bytes(1, 16000, &[16384, -16384, 0]);
-        let path = std::env::temp_dir().join("evoice_test_mono.wav");
+        let path = test_path("evoice_test_mono.wav");
         std::fs::write(&path, &wav).unwrap();
         let (samples, rate) = read_wav_mono(&path).unwrap();
         std::fs::remove_file(&path).ok();
@@ -95,7 +101,7 @@ mod tests {
         // Речь только справа: левый канал тихий, правый — тон.
         let interleaved = [0i16, 16384, 0, 16384, 0, 16384];
         let wav = wav_bytes(2, 16000, &interleaved);
-        let path = std::env::temp_dir().join("evoice_test_stereo.wav");
+        let path = test_path("evoice_test_stereo.wav");
         std::fs::write(&path, &wav).unwrap();
         let (samples, rate) = read_wav_mono(&path).unwrap();
         std::fs::remove_file(&path).ok();
@@ -112,7 +118,7 @@ mod tests {
         // Заголовок с bits=24.
         let mut wav = wav_bytes(1, 16000, &[0]);
         wav[34] = 24;
-        let path = std::env::temp_dir().join("evoice_test_pcm24.wav");
+        let path = test_path("evoice_test_pcm24.wav");
         std::fs::write(&path, &wav).unwrap();
         let result = read_wav_mono(&path);
         std::fs::remove_file(&path).ok();
@@ -121,7 +127,7 @@ mod tests {
 
     #[test]
     fn non_wav_is_rejected() {
-        let path = std::env::temp_dir().join("evoice_test_notwav.bin");
+        let path = test_path("evoice_test_notwav.bin");
         std::fs::write(&path, b"not a wav at all").unwrap();
         let result = read_wav_mono(&path);
         std::fs::remove_file(&path).ok();

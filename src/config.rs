@@ -62,7 +62,9 @@ mod tests {
 
     #[test]
     fn check_model_files_reports_missing() {
-        let dir = std::env::temp_dir().join("evoice_test_model_missing");
+        let dir =
+            std::env::temp_dir().join(format!("evoice_test_model_missing_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("encoder.int8.onnx"), b"x").unwrap();
@@ -76,7 +78,9 @@ mod tests {
 
     #[test]
     fn check_model_files_ok_when_complete() {
-        let dir = std::env::temp_dir().join("evoice_test_model_full");
+        let dir =
+            std::env::temp_dir().join(format!("evoice_test_model_full_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for f in [

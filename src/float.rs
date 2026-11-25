@@ -1,25 +1,50 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, CreateSolidBrush, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    CreateEllipticRgn, CreateSolidBrush, DeleteObject, HGDIOBJ, InvalidateRect, SetWindowRgn,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, GetWindowRect, LoadCursorW,
-    RegisterClassW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, IDC_ARROW, LWA_ALPHA,
-    SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassW, SetClassLongPtrW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    GCLP_HBRBACKGROUND, IDC_ARROW, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const FLOAT_SIZE: i32 = 44;
 const FLOAT_COLOR: u32 = 0x00_C8_78_28; // COLORREF (BGR): стальной синий
+const FLOAT_COLOR_RECORDING: u32 = 0x00_00_00_D0; // COLORREF (BGR): красный — идёт запись
 
 static DOWN: AtomicBool = AtomicBool::new(false);
 static MOVED: AtomicBool = AtomicBool::new(false);
 static OFFSET: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static START_POS: Mutex<(i32, i32)> = Mutex::new((0, 0));
+static CURRENT_HWND: AtomicIsize = AtomicIsize::new(0);
+static BG_BRUSH: AtomicIsize = AtomicIsize::new(0);
+
+/// Переключает цвет кнопки: красный во время записи, синий в покое.
+pub fn set_recording(on: bool) {
+    let h = CURRENT_HWND.load(Ordering::SeqCst);
+    if h == 0 {
+        return;
+    }
+    let color = if on { FLOAT_COLOR_RECORDING } else { FLOAT_COLOR };
+    unsafe {
+        let brush = CreateSolidBrush(COLORREF(color));
+        let old = BG_BRUSH.swap(brush.0 as isize, Ordering::SeqCst);
+        let hwnd = HWND(h);
+        // hbrBackground — это поле класса окна; меняем кисть класса (окно одно).
+        let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
+        let _ = InvalidateRect(hwnd, None, true);
+        if old != 0 {
+            let _ = DeleteObject(HGDIOBJ(old));
+        }
+    }
+}
 
 /// Создаёт и показывает плавающую кнопку: клик — диктовка, перетаскивание — перемещение.
 /// WS_EX_NOACTIVATE не отнимает фокус у приложения пользователя, поэтому целевое окно
@@ -57,6 +82,8 @@ pub fn create(hinstance: HINSTANCE) -> HWND {
         if hwnd.0 == 0 {
             return hwnd;
         }
+        CURRENT_HWND.store(hwnd.0, Ordering::SeqCst);
+        BG_BRUSH.store(brush.0 as isize, Ordering::SeqCst);
 
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 210, LWA_ALPHA);
 

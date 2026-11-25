@@ -215,6 +215,7 @@ fn start_dictation() {
 
     RECORDING.store(true, Ordering::SeqCst);
     STOP.store(false, Ordering::SeqCst);
+    float::set_recording(true);
     eprintln!("[dict] запись начата…");
 
     std::thread::spawn(move || {
@@ -255,6 +256,7 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
             // Открытие микрофона не удалось — снимаем состояние записи,
             // чтобы следующее нажатие могло начать новую запись.
             RECORDING.store(false, Ordering::SeqCst);
+            float::set_recording(false);
             return Err(e);
         }
     };
@@ -267,6 +269,7 @@ fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, Strin
 
     // Захват окончен — новую запись можно начинать.
     RECORDING.store(false, Ordering::SeqCst);
+    float::set_recording(false);
     DECODING.store(true, Ordering::SeqCst);
 
     let result = if let Some(err) = recorder.take_error() {

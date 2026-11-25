@@ -164,15 +164,26 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
     }
 }
 
-/// Диагностический журнал диктовки: %TEMP%\evoice.log (eprintln в GUI-сборке теряется).
+/// Диагностический журнал диктовки. Пишем РЯДОМ С EXE (гарантированно доступно),
+/// с запасным вариантом во временный каталог.
 pub(crate) fn log_line(msg: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::temp_dir().join("evoice.log"))
-    {
-        let _ = writeln!(f, "{}", msg);
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("evoice.log"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("evoice.log"));
+    for path in candidates {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "{}", msg);
+            break;
+        }
     }
 }
 
@@ -235,13 +246,15 @@ fn start_dictation() {
         let text = record_and_decode(recognizer);
         match text {
             Ok(text) if text.is_empty() => {
-                // Не молчим: сообщаем пользователю, что речь не распознана.
-                *LAST_ERROR.lock().expect("last error") = Some(
-                    "Речь не распознана.\n\nПроверьте, что микрофон не выключен и не приглушён, и говорите ближе к нему. Параметры Windows → Конфиденциальность → Микрофон: «Разрешить классическим приложениям»."
+                // Не блокируем интерфейс модальным окном: показываем сообщение в popup.
+                *LAST_TEXT
+                    .lock()
+                    .expect("last text") = Some(
+                    "Речь не распознана. Говорите ближе к микрофону и проверьте, что он не выключен."
                         .to_string(),
                 );
                 if let Some(tray) = TRAY_HWND.get() {
-                    let _ = unsafe { PostMessageW(*tray, WM_SHOW_ERROR, WPARAM(0), LPARAM(0)) };
+                    let _ = unsafe { PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0)) };
                 }
             }
             Ok(text) => {

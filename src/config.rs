@@ -55,3 +55,39 @@ pub fn build_recognizer(model_dir: &Path) -> Result<OfflineRecognizer, String> {
             .to_string()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_model_files_reports_missing() {
+        let dir = std::env::temp_dir().join("evoice_test_model_missing");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("encoder.int8.onnx"), b"x").unwrap();
+        let err = check_model_files(&dir).unwrap_err();
+        assert!(err.contains("decoder.onnx"), "{err}");
+        assert!(err.contains("joiner.onnx"), "{err}");
+        assert!(err.contains("tokens.txt"), "{err}");
+        assert!(!err.contains("encoder"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_model_files_ok_when_complete() {
+        let dir = std::env::temp_dir().join("evoice_test_model_full");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "encoder.int8.onnx",
+            "decoder.onnx",
+            "joiner.onnx",
+            "tokens.txt",
+        ] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        assert!(check_model_files(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

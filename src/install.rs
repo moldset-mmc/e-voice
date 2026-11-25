@@ -160,3 +160,29 @@ fn greet() {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_file_detects_same_and_different_paths() {
+        let dir = std::env::temp_dir().join("evoice_test_samefile");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("evoice.exe");
+        std::fs::write(&a, b"x").unwrap();
+        // Тот же файл и через «..».
+        assert!(same_file(&a, &a));
+        assert!(same_file(
+            &a,
+            &dir.join("..")
+                .join("evoice_test_samefile")
+                .join("evoice.exe")
+        ));
+        let b = dir.join("other.exe");
+        std::fs::write(&b, b"y").unwrap();
+        assert!(!same_file(&a, &b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

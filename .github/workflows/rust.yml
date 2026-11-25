@@ -8,12 +8,14 @@ on:
   workflow_dispatch:
 
 env:
+  CARGO_HOME: ${{ github.workspace }}/.cargo-home
   SHERPA_ARCHIVE: sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2
   SHERPA_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2
+  MODEL_REPO: csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16
 
 jobs:
   quality:
-    name: fmt + clippy + tests + build (windows)
+    name: fmt + clippy + tests + build + ZIP smoke
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,13 +24,19 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Cache cargo home
+        uses: actions/cache@v4
+        with:
+          path: .cargo-home
+          key: ${{ runner.os }}-cargo-home-v1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-home-v1-
+
       - name: Cache sherpa-onnx static archive
         uses: actions/cache@v4
         with:
           path: .sherpa-cache
           key: ${{ runner.os }}-${{ env.SHERPA_ARCHIVE }}
-          restore-keys: |
-            ${{ runner.os }}-${{ env.SHERPA_ARCHIVE }}
 
       - name: Download sherpa-onnx static archive
         shell: pwsh
@@ -56,9 +64,86 @@ jobs:
           TMP: ${{ github.workspace }}/.tmp
           TEMP: ${{ github.workspace }}/.tmp
 
-      - name: Release build
-        run: cargo build --release --locked
-        env:
-          SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/.sherpa-cache
-          TMP: ${{ github.workspace }}/.tmp
-          TEMP: ${{ github.workspace }}/.tmp
+      - name: Download and verify model (per trusted manifest)
+        shell: pwsh
+        run: |
+          $rev = (Get-Content models/gigaam-v3/manifest.json -Raw | ConvertFrom-Json).revision
+          $base = "https://huggingface.co/$env:MODEL_REPO/resolve/$rev"
+          $manifest = Get-Content models/gigaam-v3/manifest.json -Raw | ConvertFrom-Json
+          New-Item -ItemType Directory -Path models/gigaam-v3 -Force | Out-Null
+          foreach ($f in $manifest.files) {
+            if (-not (Test-Path "models/gigaam-v3/$($f.name)")) {
+              curl.exe -fL --retry 3 -o "models/gigaam-v3/$($f.name)" "$base/$($f.name)"
+            }
+            $hash = (Get-FileHash "models/gigaam-v3/$($f.name)" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $f.sha256) { throw "SHA-256 mismatch: $($f.name)" }
+          }
+
+      - name: Cache downloaded model
+        uses: actions/cache@v4
+        with:
+          path: models/gigaam-v3
+          key: ${{ runner.os }}-gigaam-v3-${{ hashFiles('models/gigaam-v3/manifest.json') }}
+
+      - name: Assemble portable ZIP (build.ps1 verifies manifest, imports, atomic ZIP)
+        shell: pwsh
+        run: pwsh build.ps1 -ModelDir models/gigaam-v3
+
+      - name: Smoke tests on the UNPACKED ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'dist/EVoice-portable.zip'
+          if (-not (Test-Path $zip)) { throw 'ZIP not produced' }
+          $unpack = '.tmp/unpacked'
+          if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }
+          New-Item -ItemType Directory -Path $unpack -Force | Out-Null
+          tar -xf $zip -C $unpack
+          $exe = Join-Path $unpack 'EVoice/evoice.exe'
+          $model = Join-Path $unpack 'EVoice/models/gigaam-v3'
+          $wav = 'tests/fixtures/russian-example.wav'
+          if (-not (Test-Path $exe)) { throw 'exe missing in ZIP' }
+
+          # 1. Транскрибация контрольного WAV из распакованного комплекта.
+          $out = & $exe transcribe $wav $model 2>&1
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'лукоморья') {
+            throw "transcribe failed (exit $LASTEXITCODE): $out"
+          }
+          'transcribe OK'
+
+          # 2. keyevents: ожидаемый вывод UTF-16 для «Я😀».
+          $ke = & $exe keyevents 'Я😀'
+          $expect = @('042F 0000 0004','042F 0000 0006','D83D 0000 0004','D83D 0000 0006','DE00 0000 0004','DE00 0000 0006')
+          if (($ke -join '|') -ne ($expect -join '|')) { throw "keyevents mismatch: $($ke -join '; ')" }
+          'keyevents OK'
+
+          # 3. Отсутствующий WAV — аккуратная ошибка, exit 1.
+          & $exe transcribe 'C:\no-such.wav' $model 2>&1 | Out-Null
+          if ($LASTEXITCODE -ne 1) { throw "missing wav expected exit 1, got $LASTEXITCODE" }
+          'missing-wav OK'
+
+          # 4. Лишний аргумент — usage, exit 2.
+          & $exe transcribe $wav $model '--unsupported' 2>&1 | Out-Null
+          if ($LASTEXITCODE -ne 2) { throw "extra arg expected exit 2, got $LASTEXITCODE" }
+          'extra-arg OK'
+
+          # 5. Неполная модель — отказ с пояснением, exit 1.
+          $bad = '.tmp/bad-model'
+          if (Test-Path $bad) { Remove-Item $bad -Recurse -Force }
+          New-Item -ItemType Directory -Path $bad -Force | Out-Null
+          Copy-Item (Join-Path $model 'encoder.int8.onnx') $bad
+          $err = & $exe transcribe $wav $bad 2>&1
+          if ($LASTEXITCODE -ne 1 -or $err -notmatch 'Модель неполная') {
+            throw "incomplete model expected exit 1 + message, got exit $LASTEXITCODE: $err"
+          }
+          'incomplete-model OK'
+
+          # 6. devices — не должен падать.
+          & $exe devices | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "devices failed with $LASTEXITCODE" }
+          'devices OK'
+
+          # 7. В архиве нет посторонних файлов.
+          $files = (tar -tf $zip | Where-Object { $_ -notmatch '/$' }).Count
+          if ($files -ne 14) { throw "expected 14 files in ZIP, got $files" }
+          'zip-inventory OK'

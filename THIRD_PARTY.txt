@@ -13,7 +13,7 @@
 |------------------------------|-----------------------------|----------------------------------|
 | GigaAM v3 (модель рус. речи) | MIT, (c) GigaChat Team      | модель распознавания речи        |
 | sherpa-onnx 2.0.3            | Apache-2.0 (k2-fsa)         | движок распознавания речи        |
-| ONNX Runtime                 | MIT (Microsoft)             | исполнение ONNX-модели (статика) |
+| ONNX Runtime 1.28.2          | MIT (Microsoft)             | исполнение ONNX-модели (статика) |
 | Rust (стандартная библиотека)| MIT OR Apache-2.0           | стандартная библиотека языка     |
 | Microsoft CRT (static /MT)   | лицензия VS Build Tools     | рантайм C, вшит статически       |
 | KISS FFT                     | BSD-3-Clause                | БПФ, вшит в sherpa-onnx (статика)|
@@ -22,6 +22,10 @@
   sherpa-onnx  https://github.com/k2-fsa/sherpa-onnx
   модель       https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16
   ONNX Runtime https://github.com/microsoft/onnxruntime
+
+licenses/ONNX-Runtime-LICENSE.txt и licenses/ONNX-Runtime-ThirdPartyNotices.txt
+соответствуют выпуску ONNX Runtime 1.28.2 — той же версии, которую статически
+вшивает sherpa-onnx 2.0.3 (onnxruntime-win-x64-static_lib-MT-Release-1.28.2).
 
 Зависимости Rust (крейты), 124 пакета
 -------------------------------------

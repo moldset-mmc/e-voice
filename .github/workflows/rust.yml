@@ -24,6 +24,21 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Enable x64 compiler and Windows SDK resource tools
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC not installed' }
+          $vc = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $vars = & cmd.exe /d /c "call `"$vc`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw 'vcvars64 failed' }
+          foreach ($line in $vars) {
+            if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|WindowsSdkDir|WindowsSDKVersion)=(.*)$') {
+              "$($Matches[1])=$($Matches[2])" >> $env:GITHUB_ENV
+            }
+          }
+
       - name: Cache cargo home
         uses: actions/cache@v4
         with:
@@ -45,7 +60,8 @@ jobs:
           if (-not (Test-Path ".sherpa-cache/$env:SHERPA_ARCHIVE")) {
             curl.exe --ssl-no-revoke -fL --retry 3 -o ".sherpa-cache/$env:SHERPA_ARCHIVE" "$env:SHERPA_URL"
           }
-          if (-not (Test-Path ".sherpa-cache/$env:SHERPA_ARCHIVE")) { throw "sherpa-onnx archive missing" }
+          . ./build.ps1
+          Assert-SherpaArchive (Get-Location).Path ".sherpa-cache/$env:SHERPA_ARCHIVE"
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -64,6 +80,12 @@ jobs:
           TMP: ${{ github.workspace }}/.tmp
           TEMP: ${{ github.workspace }}/.tmp
 
+      - name: Restore verified model weights
+        uses: actions/cache@v4
+        with:
+          path: models/gigaam-v3/*.onnx
+          key: ${{ runner.os }}-gigaam-weights-${{ hashFiles('models/gigaam-v3/manifest.json') }}
+
       - name: Download and verify model (per trusted manifest)
         shell: pwsh
         run: |
@@ -79,26 +101,28 @@ jobs:
             if ($hash -ne $f.sha256) { throw "SHA-256 mismatch: $($f.name)" }
           }
 
-      - name: Cache downloaded model
-        uses: actions/cache@v4
-        with:
-          path: models/gigaam-v3
-          key: ${{ runner.os }}-gigaam-v3-${{ hashFiles('models/gigaam-v3/manifest.json') }}
+      - name: Measure the offline dictation path with the checked-in WAV (no microphone)
+        run: cargo test --release --locked --bin evoice dictation::tests::fixture_decode_and_delivery -- --ignored --exact --nocapture
+        env:
+          EVOICE_TEST_MODEL_DIR: ${{ github.workspace }}/models/gigaam-v3
+          SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/.sherpa-cache
 
       - name: Assemble portable ZIP (build.ps1 verifies manifest, imports, atomic ZIP)
         shell: pwsh
-        run: pwsh build.ps1 -ModelDir models/gigaam-v3
+        run: pwsh -NoProfile -File ./build.ps1 -ModelDir models/gigaam-v3
 
       - name: Smoke tests on the UNPACKED ZIP
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false # negative tests inspect native exit codes
           $zip = 'dist/EVoice-portable.zip'
           if (-not (Test-Path $zip)) { throw 'ZIP not produced' }
           $unpack = '.tmp/unpacked'
           if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }
           New-Item -ItemType Directory -Path $unpack -Force | Out-Null
           tar -xf $zip -C $unpack
+          if ($LASTEXITCODE -ne 0) { throw "unpack failed" }
           $exe = Join-Path $unpack 'EVoice/evoice.exe'
           $model = Join-Path $unpack 'EVoice/models/gigaam-v3'
           $wav = 'tests/fixtures/russian-example.wav'
@@ -106,7 +130,7 @@ jobs:
 
           # 1. Транскрибация контрольного WAV из распакованного комплекта.
           $out = & $exe transcribe $wav $model 2>&1
-          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'лукоморья') {
+          if ($LASTEXITCODE -ne 0 -or ($out -join "`n") -notmatch 'лукоморья') {
             throw "transcribe failed (exit $LASTEXITCODE): $out"
           }
           'transcribe OK'
@@ -114,7 +138,7 @@ jobs:
           # 2. keyevents: ожидаемый вывод UTF-16 для «Я😀».
           $ke = & $exe keyevents 'Я😀'
           $expect = @('042F 0000 0004','042F 0000 0006','D83D 0000 0004','D83D 0000 0006','DE00 0000 0004','DE00 0000 0006')
-          if (($ke -join '|') -ne ($expect -join '|')) { throw "keyevents mismatch: $($ke -join '; ')" }
+          if ($LASTEXITCODE -ne 0 -or ($ke -join '|') -ne ($expect -join '|')) { throw "keyevents mismatch: $($ke -join '; ')" }
           'keyevents OK'
 
           # 3. Отсутствующий WAV — аккуратная ошибка, exit 1.
@@ -133,8 +157,8 @@ jobs:
           New-Item -ItemType Directory -Path $bad -Force | Out-Null
           Copy-Item (Join-Path $model 'encoder.int8.onnx') $bad
           $err = & $exe transcribe $wav $bad 2>&1
-          if ($LASTEXITCODE -ne 1 -or $err -notmatch 'Модель неполная') {
-            throw "incomplete model expected exit 1 + message, got exit $LASTEXITCODE: $err"
+          if ($LASTEXITCODE -ne 1 -or ($err -join "`n") -notmatch 'Модель неполная') {
+            throw "incomplete model expected exit 1 + message, got exit ${LASTEXITCODE}: $err"
           }
           'incomplete-model OK'
 
@@ -147,3 +171,32 @@ jobs:
           $files = (tar -tf $zip | Where-Object { $_ -notmatch '/$' }).Count
           if ($files -ne 14) { throw "expected 14 files in ZIP, got $files" }
           'zip-inventory OK'
+
+      - name: Inspect branded resources in the packaged EXE without executing it
+        run: python tests/verify_icon_resource.py .tmp/unpacked/EVoice/evoice.exe assets/evoice.ico
+
+      - name: File-only packaging regressions
+        run: pwsh -NoProfile -File tests/packaging/test-portable.ps1
+
+      - name: Offline validation of isolated Windows acceptance harness
+        run: pwsh -NoProfile -File tests/windows-acceptance/Test-Harness.ps1
+
+  field-delivery:
+    # Dedicated disposable, GitHub-hosted VM. Never fall back to a self-hosted desktop.
+    name: Read back 10 native and 10 Edge field deliveries
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build a probe from the exact production delivery module
+        run: cargo build --release --locked --manifest-path tests/field-delivery/Cargo.toml --target-dir target/field-probe
+      - name: Install fixture drivers
+        run: python -m pip install pywin32==311 selenium==4.30.0
+      - name: Verify two fields and tab changes in an isolated fixture
+        env:
+          EVOICE_FIELD_CI: disposable
+        run: python tests/field-delivery/hosted_check.py --probe target/field-probe/release/field-probe.exe --mode both

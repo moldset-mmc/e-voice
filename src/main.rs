@@ -1,5 +1,7 @@
 mod audio;
+mod branding;
 mod config;
+mod dictation;
 mod engine;
 mod float;
 mod glass;
@@ -131,8 +133,9 @@ fn cmd_type(args: &[String]) {
         std::process::exit(2);
     }
     let text = args[2..].join(" ");
-    let hwnd = text_insert::foreground();
-    if let Err(e) = text_insert::insert_text_into(hwnd, &text) {
+    if let Err(e) =
+        text_insert::capture_target().and_then(|t| text_insert::insert_text_into(&t, &text))
+    {
         eprintln!("ввод не выполнен: {e}");
         std::process::exit(1);
     }

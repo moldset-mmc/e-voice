@@ -1,55 +1,29 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateEllipticRgn, CreateSolidBrush, DeleteObject, InvalidateRect, SetWindowRgn, HGDIOBJ,
+    BeginPaint, CreateEllipticRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+    GetStockObject, InvalidateRect, SetWindowRgn, HBRUSH, PAINTSTRUCT, WHITE_BRUSH,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, GetWindowRect, LoadCursorW,
-    PostMessageW, RegisterClassW, SetClassLongPtrW, SetLayeredWindowAttributes, SetWindowPos,
-    ShowWindow, GCLP_HBRBACKGROUND, IDC_ARROW, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_COMMAND, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, IDC_HAND, LWA_ALPHA,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 const FLOAT_SIZE: i32 = 44;
-const FLOAT_COLOR: u32 = 0x00_C8_78_28; // COLORREF (BGR): стальной синий
-const FLOAT_COLOR_RECORDING: u32 = 0x00_00_00_D0; // COLORREF (BGR): красный — идёт запись
+static CONTROL: OnceLock<HWND> = OnceLock::new();
 
 static DOWN: AtomicBool = AtomicBool::new(false);
 static MOVED: AtomicBool = AtomicBool::new(false);
 static OFFSET: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static START_POS: Mutex<(i32, i32)> = Mutex::new((0, 0));
-static CURRENT_HWND: AtomicIsize = AtomicIsize::new(0);
-static BG_BRUSH: AtomicIsize = AtomicIsize::new(0);
-
-/// Переключает цвет кнопки: красный во время записи, синий в покое.
-pub fn set_recording(on: bool) {
-    let h = CURRENT_HWND.load(Ordering::SeqCst);
-    if h == 0 {
-        return;
-    }
-    let color = if on {
-        FLOAT_COLOR_RECORDING
-    } else {
-        FLOAT_COLOR
-    };
-    unsafe {
-        let brush = CreateSolidBrush(COLORREF(color));
-        let old = BG_BRUSH.swap(brush.0 as isize, Ordering::SeqCst);
-        let hwnd = HWND(h);
-        // hbrBackground — это поле класса окна; меняем кисть класса (окно одно).
-        let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush.0 as isize);
-        let _ = InvalidateRect(hwnd, None, true);
-        if old != 0 {
-            let _ = DeleteObject(HGDIOBJ(old));
-        }
-    }
-}
 
 /// Создаёт и показывает плавающую кнопку: клик — диктовка, перетаскивание — перемещение.
 /// WS_EX_NOACTIVATE не отнимает фокус у приложения пользователя, поэтому целевое окно
@@ -57,12 +31,11 @@ pub fn set_recording(on: bool) {
 pub fn create(hinstance: HINSTANCE) -> HWND {
     unsafe {
         let class = w!("EVoiceFloat");
-        let brush = CreateSolidBrush(COLORREF(FLOAT_COLOR));
         let wc = WNDCLASSW {
             lpfnWndProc: Some(float_wnd_proc),
             hInstance: hinstance,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: brush,
+            hIcon: crate::branding::window_icon(hinstance),
+            hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(),
             lpszClassName: class,
             ..Default::default()
         };
@@ -87,10 +60,9 @@ pub fn create(hinstance: HINSTANCE) -> HWND {
         if hwnd.0 == 0 {
             return hwnd;
         }
-        CURRENT_HWND.store(hwnd.0, Ordering::SeqCst);
-        BG_BRUSH.store(brush.0 as isize, Ordering::SeqCst);
 
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 210, LWA_ALPHA);
+        let _ = CONTROL.set(hwnd);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 245, LWA_ALPHA);
 
         // Круглая форма кнопки (акрил поверх полупрозрачного круга).
         let rgn = CreateEllipticRgn(0, 0, FLOAT_SIZE + 1, FLOAT_SIZE + 1);
@@ -100,10 +72,71 @@ pub fn create(hinstance: HINSTANCE) -> HWND {
         let sh = GetSystemMetrics(SM_CYSCREEN);
         let x = sw - FLOAT_SIZE - 24;
         let y = sh - FLOAT_SIZE - 80;
-        let _ = SetWindowPos(hwnd, None, x, y, FLOAT_SIZE, FLOAT_SIZE, SWP_NOZORDER);
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            FLOAT_SIZE,
+            FLOAT_SIZE,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         hwnd
     }
+}
+
+pub(crate) fn refresh() {
+    if let Some(hwnd) = CONTROL.get() {
+        let _ = unsafe { InvalidateRect(*hwnd, None, false) };
+    }
+}
+
+unsafe fn paint(hwnd: HWND) {
+    use crate::gui::DictationState;
+
+    let (color, glyph): (u32, &[(i32, i32, i32, i32)]) = match crate::gui::dictation_state() {
+        DictationState::Ready => (
+            0x00_C8_78_28,
+            &[
+                (18, 11, 26, 25),
+                (14, 19, 16, 27),
+                (28, 19, 30, 27),
+                (16, 27, 28, 29),
+                (21, 29, 23, 33),
+                (18, 33, 26, 35),
+            ],
+        ),
+        DictationState::Recording => (0x00_41_42_C4, &[(16, 16, 28, 28)]),
+        DictationState::Decoding => (
+            0x00_81_5A_2F,
+            &[(11, 20, 15, 24), (20, 20, 24, 24), (29, 20, 33, 24)],
+        ),
+    };
+    let mut paint = PAINTSTRUCT::default();
+    let dc = BeginPaint(hwnd, &mut paint);
+    let background = CreateSolidBrush(COLORREF(color));
+    let bounds = RECT {
+        right: FLOAT_SIZE,
+        bottom: FLOAT_SIZE,
+        ..Default::default()
+    };
+    let _ = FillRect(dc, &bounds, background);
+    let _ = DeleteObject(background);
+    let white = HBRUSH(GetStockObject(WHITE_BRUSH).0);
+    for &(left, top, right, bottom) in glyph {
+        let _ = FillRect(
+            dc,
+            &RECT {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            white,
+        );
+    }
+    let _ = EndPaint(hwnd, &paint);
 }
 
 unsafe extern "system" fn float_wnd_proc(
@@ -113,6 +146,14 @@ unsafe extern "system" fn float_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_PAINT => {
+            paint(hwnd);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            crate::gui::show_controls_menu();
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -137,39 +178,30 @@ unsafe extern "system" fn float_wnd_proc(
                 if (nx - sx).abs() > 3 || (ny - sy).abs() > 3 {
                     MOVED.store(true, Ordering::SeqCst);
                 }
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    nx,
-                    ny,
-                    0,
-                    0,
-                    SET_WINDOW_POS_FLAGS(SWP_NOSIZE.0 | SWP_NOZORDER.0),
-                );
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
-            if DOWN.load(Ordering::SeqCst) {
-                DOWN.store(false, Ordering::SeqCst);
-                if !MOVED.load(Ordering::SeqCst) {
-                    crate::gui::toggle_dictation();
+                if MOVED.load(Ordering::SeqCst) {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        nx,
+                        ny,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
             }
             LRESULT(0)
         }
-        WM_RBUTTONUP => {
-            // Правый клик — меню (настройки, установка, выход) даже без иконки в трее.
+        WM_LBUTTONUP => {
+            let clicked = DOWN.swap(false, Ordering::SeqCst) && !MOVED.load(Ordering::SeqCst);
             let _ = ReleaseCapture();
-            crate::gui::show_float_menu(hwnd);
+            if clicked {
+                crate::gui::toggle_dictation();
+            }
             LRESULT(0)
         }
-        WM_COMMAND => {
-            // Пункт меню кнопки обрабатывает окно трея (там вся логика).
-            if let Some(tray) = crate::gui::tray_hwnd() {
-                let _ = PostMessageW(tray, WM_COMMAND, wparam, lparam);
-            }
+        WM_CAPTURECHANGED => {
+            DOWN.store(false, Ordering::SeqCst);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

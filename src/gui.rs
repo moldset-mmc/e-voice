@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sherpa_onnx::OfflineRecognizer;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
@@ -17,21 +17,24 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, LoadCursorW, LoadIconW,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    TrackPopupMenuEx, TranslateMessage, EVENT_SYSTEM_FOREGROUND, IDC_ARROW, IDI_APPLICATION,
-    MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, LoadCursorW, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    TrackPopupMenuEx, TranslateMessage, IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
-use crate::{audio, config, engine, float, settings, text_insert};
+use crate::{audio, config, dictation, engine, float, settings, text_insert};
+pub(crate) use dictation::State as DictationState;
 
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
+const TRAY_RETRY_TIMER: usize = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_POPUP: u32 = WM_APP + 2;
 const WM_SHOW_ERROR: u32 = WM_APP + 3;
+const WM_TRAY_RESULT: u32 = WM_APP + 4;
 const ID_DICTATE: usize = 1001;
 const ID_SETTINGS: usize = 1002;
 const ID_INSTALL: usize = 1003;
@@ -42,16 +45,17 @@ const ID_SHOW_TEXT: usize = 1005;
 const MAX_DICTATION: Duration = Duration::from_secs(600);
 
 static RECOGNIZER: OnceLock<Arc<OfflineRecognizer>> = OnceLock::new();
-static RECORDING: AtomicBool = AtomicBool::new(false);
-static DECODING: AtomicBool = AtomicBool::new(false);
+static SESSION: dictation::Session = dictation::Session::new();
 static STOP: AtomicBool = AtomicBool::new(false);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static DICTATION_WORKERS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
-static DECODE_LOCK: Mutex<()> = Mutex::new(());
 static TRAY_HWND: OnceLock<HWND> = OnceLock::new();
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+static ADDING_TRAY: AtomicBool = AtomicBool::new(false);
 static LAST_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CURRENT_HOTKEY: Mutex<Option<(u32, u16)>> = Mutex::new(None);
-static LAST_TARGET: Mutex<Option<HWND>> = Mutex::new(None);
 
 /// Запускает резидентный GUI: иконка в трее + глобальная горячая клавиша + диктовка.
 pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
@@ -75,6 +79,10 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
     let _ = RECOGNIZER.set(recognizer);
 
     unsafe {
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        if taskbar_created != 0 {
+            let _ = TASKBAR_CREATED.set(taskbar_created);
+        }
         let class = w!("EVoiceTray");
         let hinstance = HINSTANCE(GetModuleHandleW(None).map_err(|e| e.to_string())?.0);
 
@@ -82,7 +90,7 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: crate::branding::window_icon(hinstance),
             lpszClassName: class,
             ..Default::default()
         };
@@ -109,15 +117,15 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
         }
         let _ = TRAY_HWND.set(hwnd);
 
-        // Сначала интерфейс: трей и плавающая кнопка — независимо от горячей клавиши.
-        // Отказ добавления иконки в трей НЕ фатален: кнопка и клавиша продолжают работать.
-        if let Err(e) = add_tray_icon(hwnd) {
-            eprintln!("[tray] {e}");
+        if float::create(hinstance).0 != 0 {
+            request_tray_icon(hwnd);
+        } else if !add_tray_icon(hwnd) {
+            let _ = DestroyWindow(hwnd);
+            return Err("Не удалось открыть элементы управления EVoice.".to_string());
         }
-        let _ = float::create(hinstance);
 
         // Глобальная горячая клавиша из настроек (по умолчанию Ctrl+Alt+Space).
-        // При конфликте программа продолжает работать (без клавиши) — настройки доступны из трея.
+        // При конфликте остаётся управление кнопкой, а сочетание можно сменить в её меню.
         let hotkey_ok = RegisterHotKey(
             hwnd,
             HOTKEY_ID,
@@ -130,24 +138,6 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
         } else {
             None
         };
-        if !hotkey_ok {
-            // Предупреждение покажем после запуска цикла сообщений, не блокируя интерфейс.
-            *LAST_ERROR.lock().expect("last error") = Some(
-                "Горячая клавиша занята другой программой.\n\nПрограмма запущена, но диктовка по клавише недоступна. Откройте меню трея → «Настройки…» и выберите другое сочетание.".to_string(),
-            );
-            let _ = PostMessageW(hwnd, WM_SHOW_ERROR, WPARAM(0), LPARAM(0));
-        }
-
-        // Отслеживаем последнее внешнее окно переднего плана (цель вставки).
-        let hook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            None,
-            Some(win_event_proc),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        );
 
         let mut msg = MSG::default();
         loop {
@@ -159,185 +149,97 @@ pub fn run(cli_model_dir: Option<&Path>) -> Result<(), String> {
             let _ = DispatchMessageW(&msg);
         }
 
-        cleanup(hwnd, hook);
+        cleanup(hwnd);
         Ok(())
     }
 }
 
-/// Диагностический журнал диктовки. Пишем РЯДОМ С EXE (гарантированно доступно),
-/// с запасным вариантом во временный каталог.
-pub(crate) fn log_line(msg: &str) {
-    use std::io::Write;
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("evoice.log"));
-        }
-    }
-    candidates.push(std::env::temp_dir().join("evoice.log"));
-    for path in candidates {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = writeln!(f, "{}", msg);
-            break;
-        }
+pub(crate) fn dictation_state() -> DictationState {
+    SESSION.state()
+}
+
+pub(crate) fn show_controls_menu() {
+    if let Some(hwnd) = TRAY_HWND.get() {
+        unsafe { show_controls(*hwnd) };
     }
 }
 
 /// Переключает диктовку: первое нажатие — старт, второе — остановка.
 pub(crate) fn toggle_dictation() {
-    if RECORDING.load(Ordering::SeqCst) {
-        STOP.store(true, Ordering::SeqCst);
-        eprintln!("[dict] остановка записи…");
-    } else {
-        start_dictation();
+    if SHUTTING_DOWN.load(Ordering::Acquire) {
+        return;
     }
-}
-
-/// Считается ли окно нашим собственным (трей, кнопка, popup, настройки).
-fn is_own_window(hwnd: HWND) -> bool {
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        pid == std::process::id()
-    }
-}
-
-/// Следит за сменой переднего окна и запоминает последнее ВНЕШНЕЕ окно — цель вставки.
-unsafe extern "system" fn win_event_proc(
-    _hook: HWINEVENTHOOK,
-    _event: u32,
-    hwnd: HWND,
-    _id_object: i32,
-    _id_child: i32,
-    _thread: u32,
-    _time: u32,
-) {
-    if hwnd.0 != 0 && !is_own_window(hwnd) {
-        *LAST_TARGET.lock().expect("target") = Some(hwnd);
+    match SESSION.state() {
+        DictationState::Ready => start_dictation(),
+        DictationState::Recording => STOP.store(true, Ordering::Release),
+        DictationState::Decoding => {}
     }
 }
 
 fn start_dictation() {
     let Some(recognizer) = RECOGNIZER.get().cloned() else {
-        eprintln!("[dict] модель не загружена");
         return;
     };
-    // Цель: переднее окно, если оно внешнее; иначе — последнее известное внешнее.
-    let mut target = text_insert::foreground();
-    if target.0 == 0 || is_own_window(target) {
-        target = LAST_TARGET.lock().expect("target").unwrap_or_default();
-    }
-    if target.0 == 0 {
-        log_line("start: НЕТ ЦЕЛИ для вставки");
+    // Не угадываем цель по предыдущему окну: если редактор нельзя идентифицировать,
+    // диктовка всё равно доступна, а результат останется в окне EVoice.
+    let target = text_insert::capture_target();
+    if !SESSION.start() {
         return;
     }
-    log_line(&format!("start: target={:?}", target));
-
-    RECORDING.store(true, Ordering::SeqCst);
-    STOP.store(false, Ordering::SeqCst);
-    float::set_recording(true);
-    eprintln!("[dict] запись начата…");
-
-    std::thread::spawn(move || {
-        let text = record_and_decode(recognizer);
-        match text {
-            Ok(text) if text.is_empty() => {
-                // Не блокируем интерфейс модальным окном: показываем сообщение в popup.
-                *LAST_TEXT
-                    .lock()
-                    .expect("last text") = Some(
-                    "Речь не распознана. Говорите ближе к микрофону и проверьте, что он не выключен."
-                        .to_string(),
-                );
-                if let Some(tray) = TRAY_HWND.get() {
-                    let _ = unsafe { PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0)) };
+    STOP.store(false, Ordering::Release);
+    float::refresh();
+    let worker = std::thread::spawn(move || {
+        let result = record_and_decode(recognizer);
+        if !SHUTTING_DOWN.load(Ordering::Acquire) {
+            let outcome = dictation::deliver(result, |s| {
+                target.and_then(|t| text_insert::insert_text_into(&t, s))
+            });
+            match outcome {
+                dictation::Outcome::Delivered(text) => {
+                    *LAST_TEXT.lock().expect("last text") = Some(text)
                 }
-            }
-            Ok(text) => {
-                log_line(&format!("decode: text_len={} «{}»", text.len(), text));
-                // Всегда сохраняем последнюю фразу — её можно открыть из меню трея.
-                *LAST_TEXT.lock().expect("last text") = Some(text.clone());
-                // Пробел в конце — разделитель, чтобы следующая фраза не склеивалась (как в Python).
-                let with_sep = format!("{text} ");
-                if let Err(e) = text_insert::insert_text_into(target, &with_sep) {
-                    log_line(&format!("insert: ОШИБКА {e}"));
-                    // Вставка не удалась — показываем текст в popup, чтобы не потерять.
-                    if let Some(tray) = TRAY_HWND.get() {
-                        let _ = unsafe { PostMessageW(*tray, WM_SHOW_POPUP, WPARAM(0), LPARAM(0)) };
+                dictation::Outcome::ForCopy(text) => {
+                    *LAST_TEXT.lock().expect("last text") = Some(text);
+                    if let Some(hwnd) = TRAY_HWND.get() {
+                        let _ = unsafe { PostMessageW(*hwnd, WM_SHOW_POPUP, WPARAM(0), LPARAM(0)) };
                     }
-                    eprintln!("[dict] вставка не удалась ({e}) — текст показан в окне");
-                } else {
-                    log_line("insert: OK");
                 }
-            }
-            Err(e) => {
-                // Ошибку микрофона показываем пользователю в окне.
-                *LAST_ERROR.lock().expect("last error") = Some(e);
-                if let Some(tray) = TRAY_HWND.get() {
-                    let _ = unsafe { PostMessageW(*tray, WM_SHOW_ERROR, WPARAM(0), LPARAM(0)) };
-                }
+                dictation::Outcome::Notice(msg) => report_dictation_error(msg),
             }
         }
+        SESSION.finish();
+        float::refresh();
     });
+    let mut workers = DICTATION_WORKERS.lock().expect("dictation workers");
+    workers.retain(|worker| !worker.is_finished());
+    workers.push(worker);
 }
 
-/// Записывает до сигнала остановки (или до 10 минут), затем декодирует.
-/// Состояния разделены: RECORDING снимается по окончании захвата, DECODING — по окончании
-/// распознавания, поэтому следующую фразу можно начинать, пока идёт расшифровка.
-fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, String> {
-    let mut recorder = match audio::Recorder::start() {
-        Ok(r) => r,
-        Err(e) => {
-            // Открытие микрофона не удалось — снимаем состояние записи,
-            // чтобы следующее нажатие могло начать новую запись.
-            RECORDING.store(false, Ordering::SeqCst);
-            float::set_recording(false);
-            return Err(e);
-        }
-    };
-    let rate = recorder.rate;
-
-    let deadline = Instant::now() + MAX_DICTATION;
-    while !STOP.load(Ordering::SeqCst) && !recorder.is_failed() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
+fn report_dictation_error(message: String) {
+    *LAST_ERROR.lock().expect("last error") = Some(message);
+    if let Some(hwnd) = TRAY_HWND.get() {
+        let _ = unsafe { PostMessageW(*hwnd, WM_SHOW_ERROR, WPARAM(0), LPARAM(0)) };
     }
+}
 
-    // Захват окончен — новую запись можно начинать.
-    RECORDING.store(false, Ordering::SeqCst);
-    float::set_recording(false);
-    DECODING.store(true, Ordering::SeqCst);
-
-    let result = if let Some(err) = recorder.take_error() {
-        log_line(&format!("capture error: {err}"));
-        Err(format!("Микрофон отключился: {err}"))
-    } else {
-        let samples = recorder.stop();
-        let peak = samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        log_line(&format!(
-            "capture: samples={} sec={:.2} peak={:.4}",
-            samples.len(),
-            samples.len() as f32 / rate as f32,
-            peak
-        ));
-        if (samples.len() as u32) < rate / 5 {
-            Ok(String::new())
-        } else {
-            // Декоды сериализуем: распознаватель один на все потоки.
-            let _guard = DECODE_LOCK.lock().expect("decode lock");
-            Ok(engine::transcribe(
-                recognizer.as_ref(),
-                &samples,
-                rate as i32,
-            ))
-        }
-    };
-
-    DECODING.store(false, Ordering::SeqCst);
-    result
+/// Не возвращаем кнопку в готовность до конца доставки предыдущей фразы.
+fn record_and_decode(recognizer: Arc<OfflineRecognizer>) -> Result<String, String> {
+    let mut recorder = audio::Recorder::start()?;
+    let rate = recorder.rate;
+    let deadline = Instant::now() + MAX_DICTATION;
+    while !STOP.load(Ordering::Acquire) && !recorder.is_failed() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let samples = recorder.stop();
+    SESSION.processing();
+    float::refresh();
+    if let Some(e) = recorder.take_error() {
+        return Err(format!("Ошибка микрофона: {e}"));
+    }
+    if SHUTTING_DOWN.load(Ordering::Acquire) || samples.len() < (rate / 5) as usize {
+        return Ok(String::new());
+    }
+    Ok(engine::transcribe(&recognizer, &samples, rate as i32))
 }
 
 /// Показывает окно ошибки (для запуска без консоли).
@@ -408,9 +310,25 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_TIMER if wparam.0 == TRAY_RETRY_TIMER => {
+            let _ = KillTimer(hwnd, TRAY_RETRY_TIMER);
+            request_tray_icon(hwnd);
+            LRESULT(0)
+        }
+        WM_TRAY_RESULT => {
+            ADDING_TRAY.store(false, Ordering::SeqCst);
+            if wparam.0 == 0 {
+                let _ = SetTimer(hwnd, TRAY_RETRY_TIMER, 1500, None);
+            }
+            LRESULT(0)
+        }
+        _ if TASKBAR_CREATED.get() == Some(&msg) => {
+            request_tray_icon(hwnd);
+            LRESULT(0)
+        }
         WM_TRAY => {
             match lparam.0 as u32 {
-                WM_RBUTTONUP => unsafe { show_tray_menu(hwnd) },
+                WM_RBUTTONUP => unsafe { show_controls(hwnd) },
                 WM_LBUTTONUP => toggle_dictation(),
                 _ => {}
             }
@@ -428,7 +346,7 @@ unsafe extern "system" fn wnd_proc(
                 .expect("last text")
                 .clone()
                 .unwrap_or_default();
-            crate::popup::show(&text);
+            crate::popup::show_for_copy(&text);
             LRESULT(0)
         }
         WM_SHOW_ERROR => {
@@ -438,7 +356,7 @@ unsafe extern "system" fn wnd_proc(
                 .clone()
                 .unwrap_or_default();
             if !msg.is_empty() {
-                show_error_box(&msg);
+                crate::popup::show_notice(&msg);
             }
             LRESULT(0)
         }
@@ -454,7 +372,7 @@ unsafe extern "system" fn wnd_proc(
                         .clone()
                         .unwrap_or_default();
                     if text.is_empty() {
-                        show_error_box("Пока нет распознанного текста.");
+                        crate::popup::show_notice("Пока нет распознанного текста.");
                     } else {
                         crate::popup::show(&text);
                     }
@@ -467,6 +385,8 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            SHUTTING_DOWN.store(true, Ordering::SeqCst);
+            STOP.store(true, Ordering::SeqCst);
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -474,11 +394,19 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-unsafe fn show_tray_menu(hwnd: HWND) {
+unsafe fn show_controls(hwnd: HWND) {
     let menu = match CreatePopupMenu() {
         Ok(m) => m,
         Err(_) => return,
     };
+    if CURRENT_HOTKEY.lock().expect("hotkey").is_none() {
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | MF_GRAYED,
+            0,
+            w!("Горячая клавиша недоступна"),
+        );
+    }
     let _ = AppendMenuW(
         menu,
         MF_STRING,
@@ -508,55 +436,25 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         hwnd,
         None,
     );
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     let _ = DestroyMenu(menu);
 }
 
-/// Окно трея (для пересылки команд от кнопки, если иконка трея недоступна).
-pub(crate) fn tray_hwnd() -> Option<HWND> {
-    TRAY_HWND.get().copied()
-}
-
-/// Показывает контекстное меню у плавающей кнопки (правый клик).
-/// Команда уходит в окно трея — там вся логика.
-pub(crate) fn show_float_menu(hwnd: HWND) {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_DICTATE,
-            w!("Начать/остановить диктовку"),
-        );
-        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Настройки…"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_INSTALL, w!("Установить ярлыки…"));
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_SHOW_TEXT,
-            w!("Показать последний результат"),
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Выход"));
-
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenuEx(
-            menu,
-            TPM_RIGHTBUTTON.0 | TPM_BOTTOMALIGN.0 | TPM_LEFTALIGN.0,
-            pt.x,
-            pt.y,
-            hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
+fn request_tray_icon(hwnd: HWND) {
+    if ADDING_TRAY.swap(true, Ordering::SeqCst) {
+        return;
     }
+    // Ожидание ответа Explorer не должно задерживать щелчки по кнопке.
+    std::thread::spawn(move || unsafe {
+        let added = add_tray_icon(hwnd);
+        let _ = PostMessageW(hwnd, WM_TRAY_RESULT, WPARAM(usize::from(added)), LPARAM(0));
+    });
 }
 
-unsafe fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
-    let icon = LoadIconW(None, IDI_APPLICATION).map_err(|e| e.to_string())?;
+unsafe fn add_tray_icon(hwnd: HWND) -> bool {
+    let Ok(icon) = crate::branding::tray_icon() else {
+        return false;
+    };
     let mut tip = [0u16; 128];
     let src: Vec<u16> = "EVoice".encode_utf16().collect();
     let n = src.len().min(tip.len());
@@ -572,22 +470,17 @@ unsafe fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
         szTip: tip,
         ..Default::default()
     };
-    // Область уведомлений может быть не готова сразу после входа в систему —
-    // повторяем несколько раз.
-    for attempt in 0..6 {
-        if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-            return Ok(());
-        }
-        if attempt < 5 {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
-    Err("не удалось добавить иконку в трей".to_string())
+    Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
 }
 
-unsafe fn cleanup(hwnd: HWND, hook: HWINEVENTHOOK) {
+unsafe fn cleanup(hwnd: HWND) {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
     STOP.store(true, Ordering::SeqCst);
-    let _ = UnhookWinEvent(hook);
+    // Не завершаем процесс, пока нативное распознавание ещё использует модель.
+    let workers = std::mem::take(&mut *DICTATION_WORKERS.lock().expect("dictation workers"));
+    for worker in workers {
+        let _ = worker.join();
+    }
     let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,

@@ -1,0 +1,13 @@
+# Standalone test client: compiles the production delivery module, not EVoice.
+[package]
+name = "field-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "field-probe"
+path = "probe.rs"
+
+[dependencies]
+windows = { version = "=0.54.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

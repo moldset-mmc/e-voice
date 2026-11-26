@@ -14,10 +14,10 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
-    LoadCursorW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, BN_CLICKED, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
-    ES_READONLY, HMENU, HTCAPTION, IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
+    CreateWindowExW, DefWindowProcW, GetDlgItem, GetSystemMetrics, GetWindowTextLengthW,
+    GetWindowTextW, LoadCursorW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, ShowWindow, BN_CLICKED, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_READONLY, HMENU, HTCAPTION, IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
     SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_NCHITTEST, WNDCLASSW,
     WS_CHILD, WS_HSCROLL, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -39,11 +39,32 @@ static EDIT_HWND: OnceLock<HWND> = OnceLock::new();
 
 /// Показывает стеклянное окно с распознанным текстом.
 pub fn show(text: &str) {
+    display(text, "Последний результат", true);
+}
+
+pub fn show_for_copy(text: &str) {
+    display(
+        text,
+        "Проверьте поле перед ручной вставкой. Фразу можно скопировать.",
+        true,
+    );
+}
+
+pub fn show_notice(message: &str) {
+    display(message, "Сообщение EVoice", false);
+}
+
+fn display(text: &str, heading: &str, can_copy: bool) {
     let hwnd = ensure_popup();
     if hwnd.0 == 0 {
         return;
     }
     unsafe {
+        set_text(GetDlgItem(hwnd, ID_HEADING), heading);
+        let _ = ShowWindow(
+            GetDlgItem(hwnd, ID_COPY),
+            if can_copy { SW_SHOW } else { SW_HIDE },
+        );
         if let Some(edit) = EDIT_HWND.get() {
             set_text(*edit, text);
         }
@@ -73,6 +94,7 @@ fn ensure_popup() -> HWND {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(popup_wnd_proc),
             hInstance: hinstance,
+            hIcon: crate::branding::window_icon(hinstance),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: class,
             ..Default::default() // NULL-фон — стекло показывает акрил
@@ -116,6 +138,18 @@ fn ensure_popup() -> HWND {
             );
         }
 
+        create_child(
+            hinstance,
+            hwnd,
+            w!("STATIC"),
+            PCWSTR::null(),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
+            12,
+            13,
+            WIN_W - 24,
+            24,
+            ID_HEADING,
+        );
         let edit = create_child(
             hinstance,
             hwnd,
@@ -123,9 +157,9 @@ fn ensure_popup() -> HWND {
             PCWSTR::null(),
             edit_style(),
             12,
-            12,
+            42,
             WIN_W - 24,
-            WIN_H - 70,
+            WIN_H - 100,
             ID_EDIT,
         );
         create_child(
@@ -160,6 +194,7 @@ fn ensure_popup() -> HWND {
 }
 
 const ID_EDIT: i32 = 300;
+const ID_HEADING: i32 = 303;
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn create_child(
@@ -283,6 +318,7 @@ unsafe fn copy_to_clipboard(owner: HWND, text: &str) {
     };
     let ptr = GlobalLock(hglobal);
     if ptr.is_null() {
+        let _ = GlobalFree(hglobal);
         show_status(owner, "Не удалось скопировать текст.", true);
         return;
     }
@@ -298,7 +334,12 @@ unsafe fn copy_to_clipboard(owner: HWND, text: &str) {
         );
         return;
     }
-    let _ = EmptyClipboard();
+    if EmptyClipboard().is_err() {
+        let _ = CloseClipboard();
+        let _ = GlobalFree(hglobal);
+        show_status(owner, "Не удалось подготовить буфер обмена.", true);
+        return;
+    }
     if SetClipboardData(13, HANDLE(hglobal.0 as isize)).is_err() {
         let _ = GlobalFree(hglobal);
         let _ = CloseClipboard();

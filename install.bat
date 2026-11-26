@@ -1,5 +1,8 @@
 @echo off
-rem EVoice installer: creates Start Menu and Desktop shortcuts.
-cd /d "%~dp0"
-evoice.exe install
-pause
+setlocal
+pushd "%~dp0" || exit /b 1
+"%~dp0evoice.exe" install
+set "evoice_install_exit=%errorlevel%"
+popd
+if not "%evoice_install_exit%"=="0" pause
+exit /b %evoice_install_exit%

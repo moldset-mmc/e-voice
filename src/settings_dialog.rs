@@ -6,10 +6,10 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, LoadCursorW,
-    LoadIconW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-    BN_CLICKED, BS_PUSHBUTTON, ES_AUTOHSCROLL, HMENU, IDC_ARROW, IDI_APPLICATION, MB_ICONERROR,
-    MB_OK, MESSAGEBOX_STYLE, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowTextW, ShowWindow, BN_CLICKED,
+    BS_PUSHBUTTON, ES_AUTOHSCROLL, HMENU, IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
+    SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WNDCLASSW, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::settings;
@@ -52,7 +52,7 @@ fn ensure_dialog() -> HWND {
             lpfnWndProc: Some(dialog_wnd_proc),
             hInstance: hinstance,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: crate::branding::window_icon(hinstance),
             lpszClassName: class,
             ..Default::default()
         };

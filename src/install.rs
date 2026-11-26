@@ -1,27 +1,45 @@
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows::core::{w, Interface, PCWSTR};
+use windows::core::{w, Interface, GUID, PCWSTR};
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
+    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, IShellLinkW, SHChangeNotify,
+    SHGetKnownFolderPath, ShellLink, KF_FLAG_CREATE, SHCNE_CREATE, SHCNE_UPDATEITEM,
+    SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE,
+    MessageBoxIndirectW, MB_OK, MB_USERICON, MSGBOXPARAMSW,
 };
 
-/// Устанавливает EVoice в %LOCALAPPDATA%\EVoice, создаёт ярлыки и показывает приветствие.
+/// Устанавливает программу и создаёт ярлыки в системных папках текущего пользователя.
 pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
+    let target_dir = known_folder(&FOLDERID_LocalAppData, "локальные данные")?.join("EVoice");
+    let desktop = known_folder(&FOLDERID_Desktop, "рабочий стол")?;
+    let programs = known_folder(&FOLDERID_Programs, "меню «Пуск»")?;
+    install_into(source_exe, model_dir, &target_dir, &desktop, &programs)?;
+    greet();
+    Ok(())
+}
+
+fn install_into(
+    source_exe: &Path,
+    model_dir: &Path,
+    target_dir: &Path,
+    desktop: &Path,
+    programs: &Path,
+) -> Result<(), String> {
     // Проверяем ПОЛНЫЙ комплект модели до установки — без модели программа бесполезна.
     if let Err(e) = crate::config::check_model_files(model_dir) {
         return Err(format!("{e}\n\nКаталог: {}", model_dir.display()));
     }
 
-    let target_dir = local_appdata_dir().join("EVoice");
-    std::fs::create_dir_all(&target_dir).map_err(|e| format!("не удалось создать каталог: {e}"))?;
+    std::fs::create_dir_all(target_dir).map_err(|e| format!("не удалось создать каталог: {e}"))?;
 
     let target_exe = target_dir.join("evoice.exe");
     if !same_file(source_exe, &target_exe) {
@@ -34,7 +52,10 @@ pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
     if !same_file(model_dir, &model_target) {
         copy_dir(model_dir, &model_target)?;
     }
-    if let Some(parent) = source_exe.parent() {
+    if let Some(parent) = source_exe
+        .parent()
+        .filter(|parent| !same_file(parent, target_dir))
+    {
         for name in ["LICENSE", "THIRD_PARTY.txt"] {
             let src = parent.join(name);
             if src.is_file() {
@@ -48,16 +69,36 @@ pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
         }
     }
 
-    let shortcuts = [
-        start_menu_dir().join("EVoice.lnk"),
-        desktop_dir().join("EVoice.lnk"),
-    ];
-    for lnk in &shortcuts {
-        create_shortcut(&target_exe, &target_dir, lnk)?;
+    let _com = ComApartment::enter()?;
+    for folder in [desktop, programs] {
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("Не удалось открыть папку {}: {error}", folder.display()))?;
+        let link = folder.join("EVoice.lnk");
+        create_shortcut(&target_exe, target_dir, &link)
+            .map_err(|error| format!("Не удалось сохранить ярлык {}: {error}", link.display()))?;
     }
-
-    greet();
     Ok(())
+}
+
+struct ComApartment(bool);
+
+impl ComApartment {
+    fn enter() -> Result<Self, String> {
+        let status = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if status == RPC_E_CHANGED_MODE {
+            return Ok(Self(false));
+        }
+        status.ok().map_err(|error| error.to_string())?;
+        Ok(Self(true))
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 /// Совпадают ли пути (защита от копирования exe в самого себя при повторной установке).
@@ -72,8 +113,12 @@ fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Resul
     let exe = to_wide(target_exe);
     let work = to_wide(work_dir);
     let lnk = to_wide(lnk_path);
+    let event = if lnk_path.exists() {
+        SHCNE_UPDATEITEM
+    } else {
+        SHCNE_CREATE
+    };
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let link: IShellLinkW =
             CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
         link.SetPath(PCWSTR(exe.as_ptr()))
@@ -82,20 +127,25 @@ fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Resul
             .map_err(|e| e.to_string())?;
         link.SetDescription(w!("EVoice — голосовой ввод"))
             .map_err(|e| e.to_string())?;
-        link.SetIconLocation(PCWSTR(exe.as_ptr()), 0)
+        link.SetIconLocation(PCWSTR(exe.as_ptr()), crate::branding::SHORTCUT_ICON_INDEX)
             .map_err(|e| e.to_string())?;
         let persist: IPersistFile = link.cast().map_err(|e| e.to_string())?;
         persist
             .Save(PCWSTR(lnk.as_ptr()), true)
             .map_err(|e| e.to_string())?;
-        CoUninitialize();
+        SHChangeNotify(
+            event,
+            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+            Some(lnk.as_ptr().cast()),
+            None,
+        );
     }
     Ok(())
 }
 
 fn to_wide(path: &Path) -> Vec<u16> {
-    path.to_string_lossy()
-        .encode_utf16()
+    path.as_os_str()
+        .encode_wide()
         .chain(std::iter::once(0))
         .collect()
 }
@@ -115,49 +165,32 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn local_appdata_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn start_menu_dir() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .map(|p| {
-            p.join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-        })
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn desktop_dir() -> PathBuf {
-    // Настоящий рабочий стол через Known Folder API (учитывает перенаправление OneDrive и т.п.).
-    unsafe {
-        if let Ok(path) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
-            let s = path.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(path.0 as *const c_void));
-            if !s.is_empty() {
-                return PathBuf::from(s);
-            }
-        }
+fn known_folder(id: &GUID, description: &str) -> Result<PathBuf, String> {
+    let path = unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_CREATE, None)
+            .map_err(|error| format!("Не найдена системная папка «{description}»: {error}"))?;
+        let text = raw.to_string();
+        CoTaskMemFree(Some(raw.0.cast::<c_void>()));
+        text.map_err(|error| error.to_string())?
+    };
+    if path.is_empty() {
+        return Err(format!("Не найдена системная папка «{description}»."));
     }
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .map(|p| p.join("Desktop"))
-        .unwrap_or_else(|| PathBuf::from("."))
+    Ok(PathBuf::from(path))
 }
 
 fn greet() {
-    unsafe {
-        let _ = MessageBoxW(
-            None,
-            w!("EVoice установлен!\n\nЯрлыки созданы в меню «Пуск» и на рабочем столе.\nДобро пожаловать!"),
-            w!("EVoice"),
-            MESSAGEBOX_STYLE(MB_OK.0 | MB_ICONINFORMATION.0),
-        );
+    if let Ok(instance) = crate::branding::instance() {
+        let params = MSGBOXPARAMSW {
+            cbSize: std::mem::size_of::<MSGBOXPARAMSW>() as u32,
+            hInstance: instance,
+            lpszText: w!("EVoice установлен.\n\nОткройте ярлык EVoice с микрофоном на рабочем столе или в меню «Пуск»."),
+            lpszCaption: w!("EVoice"),
+            dwStyle: MB_OK | MB_USERICON,
+            lpszIcon: crate::branding::ICON_RESOURCE,
+            ..Default::default()
+        };
+        unsafe { MessageBoxIndirectW(&params) };
     }
 }
 
@@ -167,11 +200,10 @@ mod tests {
 
     #[test]
     fn same_file_detects_same_and_different_paths() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-tmp")
-            .join(format!("evoice_test_samefile_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let leaf = format!("evoice_test_samefile_{}", std::process::id());
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-tmp")
+            .join(&leaf);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("evoice.exe");
@@ -180,13 +212,81 @@ mod tests {
         assert!(same_file(&a, &a));
         assert!(same_file(
             &a,
-            &dir.join("..")
-                .join(format!("evoice_test_samefile_{}", std::process::id()))
-                .join("evoice.exe")
+            &dir.join("..").join(&leaf).join("evoice.exe")
         ));
         let b = dir.join("other.exe");
         std::fs::write(&b, b"y").unwrap();
         assert!(!same_file(&a, &b));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_and_repair_both_shortcuts_with_the_application_icon() {
+        use windows::Win32::System::Com::STGM_READ;
+
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-tmp")
+            .join(format!("evoice-shortcuts-{id}"));
+        let package = temp.join("source");
+        let model = package.join("models").join("gigaam-v3");
+        let installed = temp.join("Installed");
+        let desktop = temp.join("Redirected Desktop");
+        let programs = temp.join("Programs");
+        std::fs::create_dir_all(&model).unwrap();
+        let exe = package.join("evoice.exe");
+        std::fs::write(&exe, b"test program").unwrap();
+        std::fs::write(package.join("LICENSE"), b"test license").unwrap();
+        for name in [
+            "encoder.int8.onnx",
+            "decoder.onnx",
+            "joiner.onnx",
+            "tokens.txt",
+        ] {
+            std::fs::write(model.join(name), b"model fixture").unwrap();
+        }
+        install_into(&exe, &model, &installed, &desktop, &programs).unwrap();
+        let installed_exe = installed.join("evoice.exe");
+        let desktop_link = desktop.join("EVoice.lnk");
+        std::fs::remove_file(&desktop_link).unwrap();
+        install_into(
+            &installed_exe,
+            &installed.join("models").join("gigaam-v3"),
+            &installed,
+            &desktop,
+            &programs,
+        )
+        .unwrap();
+
+        {
+            let _com = ComApartment::enter().unwrap();
+            for link_path in [desktop_link, programs.join("EVoice.lnk")] {
+                let mut path = [0u16; 1024];
+                let mut icon_index = 0;
+                unsafe {
+                    let link: IShellLinkW =
+                        CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                    let persist: IPersistFile = link.cast().unwrap();
+                    persist
+                        .Load(PCWSTR(to_wide(&link_path).as_ptr()), STGM_READ)
+                        .unwrap();
+                    link.GetIconLocation(&mut path, &mut icon_index).unwrap();
+                }
+                let end = path.iter().position(|value| *value == 0).unwrap();
+                assert!(same_file(
+                    Path::new(&String::from_utf16(&path[..end]).unwrap()),
+                    &installed_exe
+                ));
+                assert_eq!(icon_index, crate::branding::SHORTCUT_ICON_INDEX);
+            }
+        }
+        assert_eq!(
+            std::fs::read(installed.join("LICENSE")).unwrap(),
+            b"test license"
+        );
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 }

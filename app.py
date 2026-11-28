@@ -244,6 +244,10 @@ class Application:
                                      style='Switch.Glass.TCheckbutton')
             switch.pack(fill='x')
             self.settings_motion.glass.switches[switch.winfo_id()] = switch
+            if variable is self.summon_enabled:
+                ttk.Label(frame, text='Чтобы вызвать микрофон к курсору, быстро щёлкните три раза '
+                          'левой кнопкой в одном месте вне E Voice.', style='Hint.Glass.TLabel',
+                          wraplength=p(380)).pack(anchor='w', padx=(p(8), 0))
 
         result = ttk.Frame(frame, style='Glass.TFrame')
         result.pack(fill='x', pady=(p(10), p(5)))
@@ -730,6 +734,7 @@ class Application:
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--show-settings', action='store_true', help='Open the settings window at startup')
     parser.add_argument('--transcribe', type=Path, help='Offline WAV test; no microphone and no paste')
     parser.add_argument('--test-audio', type=Path, help='Integration test: hotkey uses a WAV instead of microphone')
     parser.add_argument('--smoke-test', type=Path, help='Verify packaged GUI and model, write a JSON result, then exit')
@@ -818,6 +823,8 @@ def main():
     root.withdraw()
     try:
         application = Application(root, args.test_audio, bool(args.ui_demo or args.interaction_test))
+        if args.show_settings:
+            root.after_idle(application.show_settings)
         if args.ui_demo:
             application.autopaste.set(False)
             application.save_settings = lambda: None

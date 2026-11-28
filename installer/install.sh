@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install one complete release in the current user account.
 set -eu
-version=1.1.4
+version=1.1.5
 release="https://github.com/moldset-mmc/e-voice/releases/download/v$version"
 system=$(uname -s)
 machine=$(uname -m)
@@ -46,7 +46,7 @@ fi
 [ "$actual" = "$expected" ] || { echo 'Incorrect checksum.' >&2; exit 1; }
 if [ "$system" = Darwin ]; then
   /usr/sbin/installer -pkg "$tmp/$name" -target CurrentUserHomeDirectory
-  echo 'Open E Voice from ~/Applications.'
+  echo 'E Voice is installed in ~/Applications. Its shortcut is on your Desktop.'
   exit 0
 fi
 base="$HOME/.local/opt/e-voice"

@@ -84,6 +84,7 @@ jobs:
       - if: runner.os == 'macOS'
         shell: bash
         run: |
+          python tools/check_mac_install.py
           sh installer/install.sh --from dist
           sandbox-exec -p '(version 1)(allow default)(deny network*)' "$HOME/Applications/E Voice.app/Contents/MacOS/EVoice" --transcribe tests/fixtures/russian-example.wav --output build/qa-offline.json
           python tools/check_distribution.py
@@ -92,6 +93,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          python installer/check_windows_wizard.py dist/E-Voice-Setup-x64.exe x64
+          if ($LASTEXITCODE) { throw 'Interactive Windows x64 setup check failed' }
           .\installer\install.ps1 -FromDirectory dist -AcceptRuntimeTerms -LogPath "$PWD\build\windows-qa\setup.log"
           python tools/check_distribution.py
       - name: Check installed Windows offline and shutdown lifecycle
@@ -138,7 +141,7 @@ jobs:
             dist/E-Voice-Setup-x64.exe
   release:
     needs: [lint, native, windows-arm-compatibility]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/heads/release/'))
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -167,7 +170,25 @@ jobs:
         run: |
           python tools/source_companion.py package release
           python tools/checksums.py release
-      - env:
+      - name: Verify candidate checksums and report package sizes
+        working-directory: release
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          stat --format='%n %s' E-Voice-*
+      - name: Preserve candidate checksums, sources and QA reports
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-metadata
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            release/SHA256SUMS.txt
+            release/*-Licenses-and-Sources.zip
+            release/qa-*.json
+      - name: Publish verified release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+        env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
@@ -190,6 +211,15 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: {name: packages-Windows-x64, path: package}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10', architecture: x64}
+      - name: Check the interactive installer and Desktop shortcut on Windows ARM
+        shell: pwsh
+        run: |
+          $pywin32 = ((Select-String -Path requirements.lock.txt -Pattern '^pywin32==').Line -split ';')[0]
+          python -m pip install $pywin32
+          if ($LASTEXITCODE) { throw 'Could not install the Windows QA dependency' }
+          python installer/check_windows_wizard.py package/E-Voice-Setup-x64.exe arm64
       - name: Check x64 package under Windows ARM emulation
         shell: pwsh
         run: |

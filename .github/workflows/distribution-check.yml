@@ -10,28 +10,35 @@ concurrency:
   cancel-in-progress: true
 jobs:
   winget:
-    runs-on: windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: {persist-credentials: false}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with: {python-version: '3.14.10'}
-      - name: Install the verified GitHub Release installer through WinGet
+        with: {python-version: '3.14.10', architecture: 'x64'}
+      - name: Check the Windows 11 WinGet client
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable Windows runner is required.' }
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs/E Voice/EVoice.exe'
-          if (Test-Path -LiteralPath $exe) { throw 'E Voice is already installed on this runner.' }
           if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
             Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force
             Repair-WinGetPackageManager -AllUsers
-            $env:Path += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
+            $aliases = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $aliases
+            $env:Path += ";$aliases"
           }
           winget.exe --version
           if ($LASTEXITCODE) { throw 'WinGet bootstrap failed.' }
+      - name: Install the verified GitHub Release installer through WinGet
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/E Voice/EVoice.exe'
+          if (Test-Path -LiteralPath $exe) { throw 'E Voice is already installed on this runner.' }
           New-Item -Path 'build/channel-windows' -ItemType Directory -Force | Out-Null
           $manifest = 'distribution/winget/manifests/m/Moldset/EVoice/1.1.5'
           $validation = winget.exe validate --manifest $manifest 2>&1
@@ -44,7 +51,7 @@ jobs:
           winget.exe settings --enable LocalManifestFiles
           if ($LASTEXITCODE) { throw 'WinGet could not enable local manifests in this runner.' }
           try {
-            $flag = @('--manifest', $manifest, '--silent', '--disable-interactivity', '--accept-source-agreements')
+            $flag = @('--manifest', $manifest, '--architecture', 'x64', '--silent', '--disable-interactivity', '--accept-source-agreements')
             winget.exe install @flag --log "$PWD/build/channel-windows/declined.log"
             if (-not $LASTEXITCODE -or (Test-Path -LiteralPath $exe)) {
               throw 'WinGet installed E Voice before the user accepted the runtime terms.'
@@ -125,9 +132,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y flatpak xvfb xauth openbox xdg-user-dirs
           flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak --user install -y --noninteractive flathub org.flatpak.Builder
+          flatpak --user install -y --noninteractive flathub org.flatpak.Builder org.freedesktop.Sdk//25.08 org.freedesktop.Platform//25.08
           flatpak run org.flatpak.Builder --version
-          flatpak run org.flatpak.Builder --user --install-deps-from=flathub --repo=build/channel-flatpak-repo --force-clean -y build/channel-flatpak distribution/flatpak/io.github.moldset_mmc.EVoice.yml
+          dbus-run-session -- flatpak run org.flatpak.Builder --user --repo=build/channel-flatpak-repo --force-clean -y build/channel-flatpak distribution/flatpak/io.github.moldset_mmc.EVoice.yml
           bundle="build/E-Voice-Linux-$(uname -m).flatpak"
           flatpak build-bundle build/channel-flatpak-repo "$bundle" io.github.moldset_mmc.EVoice --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive --bundle -y "$bundle"

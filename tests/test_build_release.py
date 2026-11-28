@@ -304,12 +304,24 @@ class HostedWindowsJobSmokeTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_release_requires_lint_native_and_arm_checks(self):
+    def test_release_requires_native_checks_and_language_archives(self):
         workflow = (ROOT / '.github/workflows/desktop.yml').read_text(encoding='utf-8')
         release = workflow.split('\n  release:\n')[1].split('\n  windows-arm-compatibility:\n')[0]
-        self.assertIn('needs: [lint, native, windows-arm-compatibility]', release)
+        self.assertIn('needs: [lint, native, windows-arm-compatibility, language-packs]', release)
         self.assertIn('--collect-artifacts package', release)
         self.assertNotIn('find package', release)
+        self.assertIn('python -m tools.prepare_language_archives language-packs', workflow)
+        self.assertLess(release.index('cp "package/language-packs/$file" release/'),
+                        release.index('python tools/checksums.py release'))
+
+    def test_manual_dictation_is_required_at_publication_only(self):
+        workflow = (ROOT / '.github/workflows/desktop.yml').read_text(encoding='utf-8')
+        candidate, publish = workflow.split('- name: Publish verified release')
+        self.assertIn("branches: [main, release-check, 'release/*']", candidate)
+        self.assertIn("if: github.ref_type == 'branch' && !inputs.publish", candidate)
+        self.assertNotIn('tools.check_language_release', candidate)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.publish", publish)
+        self.assertLess(publish.index('tools.check_language_release'), publish.index('gh release create'))
 
     def test_windows_qa_is_guarded_and_diagnostics_survive_failures(self):
         workflow = (ROOT / '.github/workflows/desktop.yml').read_text(encoding='utf-8')

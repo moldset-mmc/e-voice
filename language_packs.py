@@ -52,14 +52,14 @@ MODELS = {
          'abb1136142604d6d1766ad5060bd4f4b1048d7a096cd094b2d40eec3e666be9f'),
     )),
     'es': LanguageModel('NVIDIA FastConformer', 'ctc',
-        'https://huggingface.co/krut42/voice-fastconformer-es-ctc-int8', (
+        'https://huggingface.co/krut42/voice-fastconformer-es-ctc-int8/tree/d7694ab533e189621361a30deb701f189abc7568', (
         ("model.int8.onnx", 173888284,
          '592d3342057253a342aa19cec9937f46645d35d30f52ac427a4ddc72c395a769'),
         ("tokens.txt", 10776,
          '556118db7946e6636018ef59c9e0537b05660b0398e995d60825081e77625e6a'),
     )),
     'fr': LanguageModel('NVIDIA FastConformer', 'ctc',
-        'https://huggingface.co/krut42/voice-fastconformer-fr-ctc-int8', (
+        'https://huggingface.co/krut42/voice-fastconformer-fr-ctc-int8/tree/8f3995f856738d21f7930e0978344d5237934725', (
         ("model.int8.onnx", 173888277,
          '11dd49f5d63cf948f982a1a95a68d018e3de10a83f3bba642e16db73989d3e43'),
         ("tokens.txt", 10943,

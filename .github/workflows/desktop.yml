@@ -1,7 +1,7 @@
 name: Desktop offline distributions
 on:
   push:
-    branches: [main, release-check]
+    branches: [main, release-check, 'release/*']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -139,9 +139,26 @@ jobs:
             dist/*.deb
             dist/*.tar.gz
             dist/E-Voice-Setup-x64.exe
+  language-packs:
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10'}
+      - run: python -m tools.prepare_language_archives language-packs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: language-packs
+          path: language-packs/E-Voice-Language-*.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
   release:
-    needs: [lint, native, windows-arm-compatibility]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))
+    needs: [lint, native, windows-arm-compatibility, language-packs]
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -165,10 +182,14 @@ jobs:
             RELEASE_TAG="v$version"
           fi
           python build_release.py --collect-artifacts package --release-directory release --release-tag "$RELEASE_TAG"
-          python -m tools.check_language_release --tag "$RELEASE_TAG" --release-directory release
       - name: Assemble matching sources and notices from the build artifacts
         run: |
           python tools/source_companion.py package release
+          for language in en ro es fr de; do
+            file="E-Voice-Language-$language.zip"
+            test -s "package/language-packs/$file"
+            cp "package/language-packs/$file" release/
+          done
           python tools/checksums.py release
       - name: Verify candidate checksums and report package sizes
         working-directory: release
@@ -176,7 +197,7 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           stat --format='%n %s' E-Voice-*
       - name: Preserve candidate checksums, sources and QA reports
-        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        if: github.ref_type == 'branch' && !inputs.publish
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-metadata
@@ -201,6 +222,7 @@ jobs:
           else
             target=(--verify-tag)
           fi
+          python -m tools.check_language_release --tag "$RELEASE_TAG" --release-directory release
           gh release create "$RELEASE_TAG" release/* "${target[@]}" --title "E Voice $RELEASE_TAG" --notes-file release-notes.md
   windows-arm-compatibility:
     needs: native

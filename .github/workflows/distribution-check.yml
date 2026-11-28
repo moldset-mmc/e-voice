@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: distribution-check-${{ github.ref }}
+  group: distribution-check-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   winget:
@@ -91,12 +91,9 @@ jobs:
         run: |
           app="$HOME/Applications/E Voice.app"
           test ! -e "$app"
-          mkdir -p build "$RUNNER_TEMP/evoice-tap/Casks"
-          cp distribution/homebrew/Casks/e-voice.rb "$RUNNER_TEMP/evoice-tap/Casks/"
-          git -C "$RUNNER_TEMP/evoice-tap" init -q
-          git -C "$RUNNER_TEMP/evoice-tap" add Casks
-          git -C "$RUNNER_TEMP/evoice-tap" -c user.name='E Voice CI' -c user.email='ci@example.invalid' commit -qm 'Test the E Voice cask'
-          brew tap moldset-mmc/e-voice "$RUNNER_TEMP/evoice-tap"
+          mkdir -p build
+          brew tap moldset-mmc/e-voice https://github.com/moldset-mmc/e-voice
+          cmp distribution/homebrew/Casks/e-voice.rb "$(brew --repository moldset-mmc/e-voice)/Casks/e-voice.rb"
           brew install --cask moldset-mmc/e-voice/e-voice
           python -m pip install -r requirements.lock.txt
           python - <<'PY'
@@ -122,13 +119,18 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: {persist-credentials: false}
-      - name: Build and install E Voice in a local Flatpak repository
+      - name: Build and install the E Voice Flatpak bundle
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y flatpak flatpak-builder xvfb xauth openbox xdg-user-dirs
+          sudo apt-get install -y flatpak xvfb xauth openbox xdg-user-dirs
           flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak-builder --user --install-deps-from=flathub --install --force-clean -y build/channel-flatpak distribution/flatpak/io.github.moldset_mmc.EVoice.yml
+          flatpak --user install -y --noninteractive flathub org.flatpak.Builder
+          flatpak run org.flatpak.Builder --version
+          flatpak run org.flatpak.Builder --user --install-deps-from=flathub --repo=build/channel-flatpak-repo --force-clean -y build/channel-flatpak distribution/flatpak/io.github.moldset_mmc.EVoice.yml
+          bundle="build/E-Voice-Linux-$(uname -m).flatpak"
+          flatpak build-bundle build/channel-flatpak-repo "$bundle" io.github.moldset_mmc.EVoice --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive --bundle -y "$bundle"
       - name: Check installed Flatpak speech and X11 interaction
         shell: bash
         run: |
@@ -152,3 +154,9 @@ jobs:
           path: |
             build/qa-flatpak-*.json
             ~/.var/app/io.github.moldset_mmc.EVoice/data/qa-flatpak-*.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: flatpak-package-${{ matrix.runner }}
+          path: build/E-Voice-Linux-*.flatpak
+          compression-level: 0
+          if-no-files-found: error

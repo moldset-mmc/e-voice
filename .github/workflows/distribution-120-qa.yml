@@ -1,0 +1,184 @@
+name: Test E Voice 1.2.0 distribution channels
+
+on:
+  push:
+    branches: [codex/distribution-1.2.0-qa]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  homebrew:
+    if: github.repository == 'moldset-mmc/e-voice'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, architecture: arm64}
+          - {runner: macos-15-intel, architecture: x86_64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      INSTALL_ARCHITECTURE: ${{ matrix.architecture }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10'}
+      - name: Fetch the exact candidate PKG and Romanian ZIP
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python distribution/fetch_candidate_file.py "$RUNNER_TEMP/evoice-candidate" \
+            "E-Voice-macOS-$INSTALL_ARCHITECTURE.pkg" E-Voice-Language-ro.zip
+      - name: Install and launch from the Homebrew cask
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$HOME/Applications/E Voice.app"
+          test ! -e "$app"
+          mkdir -p build "$RUNNER_TEMP/evoice-qa-tap/Casks"
+          pkg="$RUNNER_TEMP/evoice-candidate/E-Voice-macOS-$INSTALL_ARCHITECTURE.pkg"
+          tap="$RUNNER_TEMP/evoice-qa-tap"
+          python - "$pkg" "$tap/Casks/e-voice.rb" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          source = Path('distribution/homebrew/Casks/e-voice.rb').read_text()
+          local, count = re.subn(r'^  url "https://github\.com/[^\n]+,\n      verified: "[^\n]+"$',
+                                 lambda _: f'  url "{Path(sys.argv[1]).as_uri()}"', source, flags=re.MULTILINE)
+          if count != 1:
+              raise RuntimeError('Cannot substitute the pinned candidate source for the cask')
+          Path(sys.argv[2]).write_text(local, encoding='utf-8')
+          PY
+          git -C "$tap" init --quiet
+          git -C "$tap" add Casks/e-voice.rb
+          git -C "$tap" -c user.name='E Voice QA' -c user.email='qa@example.invalid' \
+            commit --quiet -m 'Use the verified candidate package'
+          brew tap evoice/qa "$tap"
+          brew install --cask evoice/qa/e-voice
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = '1.2.0'
+          python -m pip install -r requirements.lock.txt
+          python - <<'PY'
+          from tools.check_mac_install import APP, SHORTCUT, visible_pid, wait_for
+
+          assert SHORTCUT.is_symlink() and SHORTCUT.samefile(APP)
+          wait_for(visible_pid, 'first visible launch after installing the 1.2.0 cask')
+          PY
+      - name: Check offline speech and import the Romanian package
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$HOME/Applications/E Voice.app/Contents/MacOS/EVoice"
+          export EVOICE_DATA_DIR="$RUNNER_TEMP/evoice-channel-qa-profile"
+          sandbox-exec -p '(version 1)(allow default)(deny network*)' "$binary" \
+            --transcribe tests/fixtures/russian-example.wav --output build/qa-homebrew-offline.json
+          sandbox-exec -p '(version 1)(allow default)(deny network*)' "$binary" \
+            --install-language "$RUNNER_TEMP/evoice-candidate/E-Voice-Language-ro.zip" \
+            --language ro --output build/qa-homebrew-import-ro.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          speech = json.loads(Path('build/qa-homebrew-offline.json').read_text())
+          model = json.loads(Path('build/qa-homebrew-import-ro.json').read_text())
+          assert 'похвал' in speech['text'].casefold()
+          assert model['language'] == 'ro' and Path(model['directory']).is_dir()
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: homebrew-1.2.0-qa-${{ matrix.architecture }}
+          path: build/qa-homebrew-*.json
+          if-no-files-found: warn
+
+  flatpak:
+    if: github.repository == 'moldset-mmc/e-voice'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-22.04, architecture: amd64}
+          - {runner: ubuntu-22.04-arm, architecture: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 26
+    env:
+      INSTALL_ARCHITECTURE: ${{ matrix.architecture }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10'}
+      - name: Fetch the exact candidate tar archive and Romanian ZIP
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python distribution/fetch_candidate_file.py distribution/flatpak/candidate-inputs \
+            "E-Voice-Linux-$INSTALL_ARCHITECTURE.tar.gz" E-Voice-Language-ro.zip
+      - name: Build and install the candidate Flatpak
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y flatpak xvfb xauth openbox xdg-user-dirs
+          flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak --user install -y --noninteractive flathub org.flatpak.Builder org.freedesktop.Sdk//25.08 org.freedesktop.Platform//25.08
+          recipe=distribution/flatpak/io.github.moldset_mmc.EVoice.yml
+          preview=distribution/flatpak/local-candidate.yml
+          sed 's@url: https://github.com/moldset-mmc/e-voice/releases/download/v1\.2\.0/@path: candidate-inputs/@' "$recipe" > "$preview"
+          test "$(grep -c 'path: candidate-inputs/' "$preview")" -eq 2
+          dbus-run-session -- flatpak run org.flatpak.Builder --user \
+            --repo=build/channel-flatpak-repo --force-clean -y build/channel-flatpak "$preview"
+          output="build/E-Voice-Linux-$INSTALL_ARCHITECTURE.flatpak"
+          flatpak build-bundle build/channel-flatpak-repo "$output" io.github.moldset_mmc.EVoice \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive --bundle -y "$output"
+          sha256sum "$output"
+      - name: Check offline speech, Romanian import and X11 insertion
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=io.github.moldset_mmc.EVoice
+          mkdir -p "$HOME/Downloads" build
+          xdg-user-dirs-update --set DOWNLOAD "$HOME/Downloads"
+          speech="$HOME/Downloads/evoice-russian-example.wav"
+          romanian="$HOME/Downloads/E-Voice-Language-ro.zip"
+          cp tests/fixtures/russian-example.wav "$speech"
+          cp distribution/flatpak/candidate-inputs/E-Voice-Language-ro.zip "$romanian"
+          flatpak run --command=sh "$app" -c 'e-voice --transcribe "$1" --output "$XDG_DATA_HOME/qa-flatpak-speech.json"' qa "$speech"
+          flatpak run --command=sh "$app" -c 'e-voice --install-language "$1" --language ro --output "$XDG_DATA_HOME/qa-flatpak-import-ro.json"' qa "$romanian"
+          xvfb-run -a bash -s -- "$app" "$speech" <<'BASH'
+          set -e
+          openbox >/tmp/evoice-flatpak-wm.log 2>&1 &
+          exec flatpak run --command=sh "$1" -c 'e-voice --test-audio "$1" --interaction-test "$XDG_DATA_HOME/qa-flatpak-interaction.json"' qa "$2"
+          BASH
+          cp "$HOME/.var/app/$app/data/"qa-flatpak-*.json build/
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          speech = json.loads(Path('build/qa-flatpak-speech.json').read_text())
+          model = json.loads(Path('build/qa-flatpak-import-ro.json').read_text())
+          interaction = json.loads(Path('build/qa-flatpak-interaction.json').read_text())
+          assert 'похвал' in speech['text'].casefold()
+          assert model['language'] == 'ro' and Path(model['directory']).is_dir()
+          assert interaction['passed']
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: flatpak-1.2.0-qa-${{ matrix.architecture }}
+          path: |
+            build/qa-flatpak-*.json
+            ~/.var/app/io.github.moldset_mmc.EVoice/data/qa-flatpak-*.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: flatpak-1.2.0-package-${{ matrix.architecture }}
+          path: build/E-Voice-Linux-*.flatpak
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

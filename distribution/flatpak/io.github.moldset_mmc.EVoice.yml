@@ -24,12 +24,12 @@ modules:
       - install -Dm644 _internal/e-voice.png /app/share/icons/hicolor/256x256/apps/io.github.moldset_mmc.EVoice.png
     sources:
       - type: archive
-        url: https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Linux-amd64.tar.gz
-        sha256: ddc43a9cb33f4bafcbd2929076beeb23f6f604f5aaa8cfaf8be17ca1eec18bba
+        url: https://github.com/moldset-mmc/e-voice/releases/download/v1.2.0/E-Voice-Linux-amd64.tar.gz
+        sha256: c5a3ecbeb51d6c942417bee88744034fa3d3245cc9abfce07d1b1812898809ad
         only-arches: [x86_64]
       - type: archive
-        url: https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Linux-arm64.tar.gz
-        sha256: ee9374f3fff240df556a46422f160a14959bbc8cbd80725a3ef4177fe2781a3b
+        url: https://github.com/moldset-mmc/e-voice/releases/download/v1.2.0/E-Voice-Linux-arm64.tar.gz
+        sha256: d066ae68abc13573db3aab7c22ff2122e21c7c83bca88fe8300d1472789d4485
         only-arches: [aarch64]
       - type: file
         path: io.github.moldset_mmc.EVoice.desktop

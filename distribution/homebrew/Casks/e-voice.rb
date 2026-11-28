@@ -1,9 +1,9 @@
 cask "e-voice" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "1.1.5"
-  sha256 arm:   "4e89a4f45554515a71965dfef26604cf89613babbdeb53560d86d30de0704404",
-         intel: "961380f485ac905f77385e7b3bd4bb8368a0a2a0f3daa7728d7c6cc00eea5a70"
+  version "1.2.0"
+  sha256 arm:   "fe58f35212f295db41b6230bd648114a2e5610427cd3be19da458d9d79f015aa",
+         intel: "4e502e9293a76d07120051b997a213957a360f909082d7147854bb2ef8168850"
 
   url "https://github.com/moldset-mmc/e-voice/releases/download/v#{version}/E-Voice-macOS-#{arch}.pkg",
       verified: "github.com/moldset-mmc/e-voice/"

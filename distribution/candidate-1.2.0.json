@@ -1,0 +1,42 @@
+{
+  "version": "1.2.0",
+  "candidate": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+  "release_run": 46179926766,
+  "files": {
+    "E-Voice-macOS-arm64.pkg": {
+      "artifact_id": 15277370822,
+      "run_id": 46179926766,
+      "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+      "artifact_sha256": "6f1bd43572b08552f25427fd2f156d73630bce9aaf618101580c92dcf3276be3",
+      "sha256": "fe58f35212f295db41b6230bd648114a2e5610427cd3be19da458d9d79f015aa"
+    },
+    "E-Voice-macOS-x86_64.pkg": {
+      "artifact_id": 15277800756,
+      "run_id": 46179926766,
+      "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+      "artifact_sha256": "e925a11b329bce9ab8f35c00942f4ec61a14b686f1594dcdce14fa8f29f6a49a",
+      "sha256": "4e502e9293a76d07120051b997a213957a360f909082d7147854bb2ef8168850"
+    },
+    "E-Voice-Linux-arm64.tar.gz": {
+      "artifact_id": 15276923985,
+      "run_id": 46179926766,
+      "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+      "artifact_sha256": "8d96528100ff6c1879a473004d60c7530fb94b4b2aee246da4acb461bc786475",
+      "sha256": "d066ae68abc13573db3aab7c22ff2122e21c7c83bca88fe8300d1472789d4485"
+    },
+    "E-Voice-Linux-amd64.tar.gz": {
+      "artifact_id": 15276929019,
+      "run_id": 46179926766,
+      "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+      "artifact_sha256": "7b7205dfd972f9fb12c4f8ceb030a3f4c579532c41df98695c6af1b01ecfc3c6",
+      "sha256": "c5a3ecbeb51d6c942417bee88744034fa3d3245cc9abfce07d1b1812898809ad"
+    },
+    "E-Voice-Language-ro.zip": {
+      "artifact_id": 15277721281,
+      "run_id": 46180295937,
+      "run_commit": "5b9725c43ce06ba46bb297865c7b05d831896eff",
+      "artifact_sha256": "f1ede195b38442848f6205bf64989d0c797b2b7ef813fd0872873200d7f545f8",
+      "sha256": "be2056e6ce49d2a6e0ad7a33cf554dcbccbbdc936f32bff0d9f5ff59da112678"
+    }
+  }
+}

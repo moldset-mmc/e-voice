@@ -9,7 +9,7 @@
     <name>E Voice</name>
   </developer>
   <description>
-    <p>Dictate English and Russian on your computer with a local speech recognition model. Use a hotkey to start dictation and send the text to the active application.</p>
+    <p>Dictate on your computer with local speech recognition. English and Russian are included. You can add separate language packages for Romanian, Spanish, French and German.</p>
     <p>E Voice uses an X11 desktop session for its global keyboard shortcut and text insertion.</p>
   </description>
   <launchable type="desktop-id">io.github.moldset_mmc.EVoice.desktop</launchable>

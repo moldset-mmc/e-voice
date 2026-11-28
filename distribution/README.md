@@ -15,3 +15,11 @@ On both Windows test runners, WinGet refused the install without acceptance of t
 The Mac installer is designed for the current user’s home. The cask calls the vendor package with `CurrentUserHomeDirectory`. [Homebrew installer stanza](https://docs.brew.sh/Cask-Cookbook#stanza-installer)
 
 The Flatpak manifest reads the Downloads folder for local files chosen by the user. The source includes the published application, library notices and model. Corresponding source packages are available with the release. [Release 1.1.5](https://github.com/moldset-mmc/e-voice/releases/tag/v1.1.5)
+
+Before advancing GitHub Pages to a new version, check the staged site against the public stable release. The command checks the installer and language ZIP links, plus the Homebrew version and Flatpak files referenced by those pages.
+
+```sh
+python distribution/verify_pages_release.py --site ../evoice-site-release-120 --tag v1.2.0
+```
+
+If the anonymous API quota is exhausted, pass the JSON from an authenticated `gh api repos/moldset-mmc/e-voice/releases/latest` request with `--release-json`. The check still follows GitHub's public latest-release link and verifies each download.

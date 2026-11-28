@@ -29,3 +29,15 @@ If the anonymous API quota is exhausted, pass the JSON from an authenticated `gh
 GitHub Actions [run 46182406030](https://github.com/moldset-mmc/e-voice/actions/runs/46182406030) installed the original candidate from build `0b6cb68`. Homebrew passed first launch, offline recognition and Romanian import on Intel and Apple Silicon. Flatpak passed install, offline recognition, Romanian import and X11 interaction on x86-64 and ARM64.
 
 `candidate-1.2.0.json` records the native package hashes and the tested Flatpak bundles. Check that the final release PKGs and tar archives match those hashes before using this cask or promoting the bundles. If a release uses different package bytes, rerun the channel checks with its exact packages. The packaged Romanian model can be imported independently on all four tested targets.
+
+## Exact release assembly
+
+[The read-only assembly run](https://github.com/moldset-mmc/e-voice/actions/runs/46183657724) verified all 49 files for the 1.2.0 release. It extracted the pinned native installers, language ZIPs, licensing and QA files, then added the two Flatpak bundles that passed installation. `SHA256SUMS.txt` is the original candidate list. `SHA256SUMS-flatpak.txt` covers the two Flatpak bundles.
+
+To repeat the assembly on an authenticated runner, use a new release directory and the pinned artifacts.
+
+```sh
+python distribution/assemble_tested_release.py --output ./release --report ./verified-release-plan.json
+```
+
+The assembly report records the candidate, the verified files and their checksums. The GitHub workflow also records the state of the candidate’s existing manual release check. A live-microphone result remains required for each dialect listed in the candidate’s release QA instructions.

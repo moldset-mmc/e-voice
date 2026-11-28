@@ -38,5 +38,31 @@
       "artifact_sha256": "f1ede195b38442848f6205bf64989d0c797b2b7ef813fd0872873200d7f545f8",
       "sha256": "be2056e6ce49d2a6e0ad7a33cf554dcbccbbdc936f32bff0d9f5ff59da112678"
     }
+  },
+  "channels": {
+    "workflow_run": 46182406030,
+    "workflow_commit": "38d9a7596460fbde160316e30ae7df9eb8979016",
+    "homebrew_reports": {
+      "arm64": 15278236803,
+      "x86_64": 15277399101
+    },
+    "flatpak": {
+      "amd64": {
+        "filename": "E-Voice-Linux-amd64.flatpak",
+        "sha256": "9ed4b24390b0952974d9f2f12e26c92079111f7de760bfe8189cd4e9d006e05c",
+        "artifact_id": 15278129336,
+        "artifact_sha256": "e4598613d766f53b65723ad7ec4d98dad7327104bcdf16fc2b4cbaf33d331af2",
+        "expires_at": "2026-12-12T19:47:10Z",
+        "report_id": 15278074708
+      },
+      "arm64": {
+        "filename": "E-Voice-Linux-arm64.flatpak",
+        "sha256": "bcbb2d5dc79512d6d71d1e8d171eaa413350c6769abb8b204df5e8daa14000e0",
+        "artifact_id": 15278855257,
+        "artifact_sha256": "c686af371c1ca29cd3717fe8f563abfb5d64f6b49ec35bdf7a48be23ca3bf293",
+        "expires_at": "2026-12-12T19:46:24Z",
+        "report_id": 15278089382
+      }
+    }
   }
 }

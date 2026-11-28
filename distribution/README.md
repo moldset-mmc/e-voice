@@ -23,3 +23,9 @@ python distribution/verify_pages_release.py --site ../evoice-site-release-120 --
 ```
 
 If the anonymous API quota is exhausted, pass the JSON from an authenticated `gh api repos/moldset-mmc/e-voice/releases/latest` request with `--release-json`. The check still follows GitHub's public latest-release link and verifies each download.
+
+## E Voice 1.2.0 candidate
+
+GitHub Actions [run 46182406030](https://github.com/moldset-mmc/e-voice/actions/runs/46182406030) installed the original candidate from build `0b6cb68`. Homebrew passed first launch, offline recognition and Romanian import on Intel and Apple Silicon. Flatpak passed install, offline recognition, Romanian import and X11 interaction on x86-64 and ARM64.
+
+`candidate-1.2.0.json` records the native package hashes and the tested Flatpak bundles. Check that the final release PKGs and tar archives match those hashes before using this cask or promoting the bundles. If a release uses different package bytes, rerun the channel checks with its exact packages. The packaged Romanian model can be imported independently on all four tested targets.

@@ -7,6 +7,7 @@ import sys
 import wave
 from model_files import verify_model
 from language_packs import MODELS, verify_language_model
+from speech_gate import SpeechGate
 
 RATE = 16000
 
@@ -52,11 +53,15 @@ def wav_segments(source, rate):
 
 
 class SpeechEngine:
+    speech_gate = None
+
     def __init__(self, model_dir, language=None):
         import sherpa_onnx
         model_dir = Path(model_dir)
         if language in MODELS:
             verify_language_model(language, model_dir)
+            if language in ('es', 'fr'):
+                self.speech_gate = SpeechGate()
             self.recognizer = self.language_recognizer(sherpa_onnx.OfflineRecognizer, model_dir, MODELS[language])
             return
         verify_model(model_dir)
@@ -107,6 +112,8 @@ class SpeechEngine:
             if cancel is not None and cancel.is_set():
                 break
             if max(part) < 0.001 and min(part) > -0.001:
+                continue
+            if self.speech_gate is not None and not self.speech_gate.contains_speech(part, rate):
                 continue
             stream = self.recognizer.create_stream()
             waveform = array('f', padding)

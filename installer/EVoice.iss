@@ -46,6 +46,7 @@ Source: "windows-runtime-terms.txt"; DestDir: "{app}\licenses"; Flags: ignorever
 Source: "..\dist\EVoice\EVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\EVoice\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\EVoice\models\gigaam-v3\*"; DestDir: "{app}\models\gigaam-v3"; Flags: ignoreversion
+Source: "..\dist\EVoice\models\silero-v5\silero_vad.onnx"; DestDir: "{app}\models\silero-v5"; Flags: ignoreversion
 Source: "..\dist\EVoice\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\EVoice\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\EVoice\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

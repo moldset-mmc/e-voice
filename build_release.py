@@ -13,7 +13,7 @@ import sysconfig
 import tempfile
 
 from tools.prepare_model import MODEL, prepare
-from model_files import MODEL_NAMES, verify_model
+from model_files import MODEL_NAMES, verify_model, verify_vad
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / 'dist'
@@ -58,6 +58,10 @@ def stage_assets(destination):
     for name in sorted(MODEL_NAMES | {'manifest.json', 'LICENSE'}):
         shutil.copy2(MODEL / name, model / name)
     verify_model(model)
+    vad = verify_vad(MODEL.parent)
+    vad_destination = model.parent / vad.parent.name
+    vad_destination.mkdir(exist_ok=True)
+    shutil.copy2(vad, vad_destination / vad.name)
     include_licenses(destination / 'licenses')
     for name in ('THIRD_PARTY.md', 'LICENSE'):
         shutil.copy2(ROOT / name, destination)

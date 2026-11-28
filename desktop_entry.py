@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from language_packs import MODELS, install_language, installed_directory, model_store
+from model_files import bundled_models
 
 
 def model_directory(language=None):
@@ -13,13 +14,7 @@ def model_directory(language=None):
         if not directory.is_dir():
             raise ValueError(f'The {language} language archive is not installed.')
         return directory
-    if not getattr(sys, 'frozen', False):
-        base = Path(__file__).resolve().parent
-    elif sys.platform in ('darwin', 'linux'):
-        base = Path(sys._MEIPASS)
-    else:
-        base = Path(sys.executable).resolve().parent
-    return base / 'models' / 'gigaam-v3'
+    return bundled_models() / 'gigaam-v3'
 
 
 def dispatch():

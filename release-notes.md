@@ -2,6 +2,8 @@ E Voice turns speech into text offline on Windows, macOS, and Linux. The install
 
 To add a language, download its ZIP below, open E Voice Settings, choose **Import ZIP**, and select the archive. Then select the language in Settings. Each installed language works offline.
 
+Spanish and French use speech detection before transcription to reduce unwanted words during background noise.
+
 - **Windows** supports x64 and Windows 11 ARM through x64 emulation. Setup adds a desktop shortcut and starts E Voice in the system tray.
 - **macOS** has separate Apple Silicon and Intel installers.
 - **Linux** has DEB packages and portable archives for x64 and ARM64.

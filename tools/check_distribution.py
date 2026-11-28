@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from model_files import verify_model
+from model_files import verify_model, verify_vad
 
 
 def digest(path):
@@ -58,13 +58,15 @@ def check():
         elif path.is_file():
             files[name] = digest(path)
     verify_model(resources / 'models/gigaam-v3')
+    verify_vad(resources / 'models')
     notices = resources / 'licenses'
     required = [resources / 'LICENSE', resources / 'THIRD_PARTY.md', resources / 'models/gigaam-v3/LICENSE',
                 notices / 'Python.txt', notices / 'GPL-3.0.txt', notices / 'PortAudio.txt',
-                notices / 'ONNX-Runtime-ThirdPartyNotices.txt']
+                notices / 'ONNX-Runtime-ThirdPartyNotices.txt', notices / 'Silero-VAD.txt']
     for path in required:
         require(path.is_file() and path.stat().st_size, f'Missing notice: {path}')
-    for local, official in [(required[0], ROOT / 'LICENSE'), (required[2], ROOT / 'models/gigaam-v3/LICENSE')]:
+    for local, official in [(required[0], ROOT / 'LICENSE'), (required[2], ROOT / 'models/gigaam-v3/LICENSE'),
+                            (notices / 'Silero-VAD.txt', ROOT / 'licenses/Silero-VAD.txt')]:
         require(local.read_text(encoding='utf-8') == official.read_text(encoding='utf-8'), 'MIT notice differs')
     report = {'platform': sys.platform, 'arch': platform.machine(), 'python': platform.python_version(),
               'version': (ROOT / 'VERSION').read_text().strip(), 'files': files, 'links': links}

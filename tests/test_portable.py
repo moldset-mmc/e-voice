@@ -11,6 +11,7 @@ from desktop_entry import model_directory
 from model_files import MODEL_NAMES, model_entries
 from preferences import read_settings, write_settings
 from speech_engine import RATE, Recorder, SpeechEngine, segments, wav_segments
+from speech_gate import resample_for_vad
 from unix_input import shortcut_expression
 
 
@@ -59,6 +60,28 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(engine.transcribe(array('f', [.1]*24000).tobytes(), rate=48000), 'Готово')
         rate, audio = stream.accept_waveform.call_args.args
         self.assertEqual((rate, len(audio)), (48000, 24000+19200))
+
+    def test_speech_gate_skips_only_the_rejected_segment(self):
+        engine = SpeechEngine.__new__(SpeechEngine)
+        engine.speech_gate = Mock()
+        engine.speech_gate.contains_speech.side_effect = [False, True]
+        engine.recognizer = Mock()
+        engine.recognizer.create_stream.return_value.result.text = 'Confirmado'
+        speech = array('f', [.25] * 23040)
+        noise = array('f', [.125] * 23040)
+        self.assertEqual(engine._decode([noise, speech], 48000, None), 'Confirmado')
+        self.assertEqual(engine.speech_gate.contains_speech.call_args_list[0].args, (noise, 48000))
+        engine.recognizer.decode_stream.assert_called_once()
+        rate, audio = engine.recognizer.create_stream.return_value.accept_waveform.call_args.args
+        self.assertEqual(rate, 48000)
+        self.assertEqual(audio[9600:-9600], speech)
+
+    def test_resample_for_vad_handles_low_high_and_native_rates(self):
+        source = array('f', [1, -1, .75, .25, -.25, -.75])
+        self.assertIs(resample_for_vad(source, 16000), source)
+        self.assertEqual(resample_for_vad(source, 48000), array('f', [.25, -.25]))
+        self.assertEqual(resample_for_vad(array('f', [1]) * 44100, 44100), array('f', [1]) * 16000)
+        self.assertEqual(resample_for_vad(array('f', [0, 1]), 8000), array('f', [0, .5, 1, 1]))
 
     def test_long_wav_uses_the_same_quiet_cuts_with_bounded_reads(self):
         rate = 8000

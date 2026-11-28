@@ -5,8 +5,13 @@ import sys
 
 
 def write(directory):
-    packages = sorted(path for path in directory.glob('E-Voice-*') if path.name.endswith(
-        ('.exe', '.pkg', '.deb', '.tar.gz', '-Licenses-and-Sources.zip')))
+    packages = sorted(
+        path for path in directory.glob('E-Voice-*')
+        if path.is_file() and (
+            path.name.endswith(('.exe', '.pkg', '.deb', '.tar.gz', '-Licenses-and-Sources.zip'))
+            or (path.name.startswith('E-Voice-Language-') and path.suffix == '.zip')
+        )
+    )
     if not packages:
         raise ValueError('No release packages found')
     lines = []

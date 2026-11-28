@@ -1,4 +1,5 @@
 """Release assembly and CI harness regressions; no installed app, GUI or hooks."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import build_release
 from installer import check_windows
+from tools import checksums
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,6 +57,18 @@ class ReleaseAssemblyTests(unittest.TestCase):
         sums = (self.destination / 'SHA256SUMS.txt').read_text().splitlines()
         self.assertEqual(len(sums), 7)
         self.assertEqual(len({line.split('  ')[1] for line in sums}), 7)
+
+    def test_release_checksums_include_all_language_archives(self):
+        self.collect()
+        language_zips = {f'E-Voice-Language-{code}.zip' for code in ('en', 'ro', 'es', 'fr', 'de')}
+        for name in language_zips | {'E-Voice-scratch.zip'}:
+            (self.destination / name).write_bytes(name.encode('ascii'))
+        checksums.write(self.destination)
+        rows = (self.destination / 'SHA256SUMS.txt').read_text().splitlines()
+        recorded = {name: digest for digest, name in (row.split('  ', 1) for row in rows)}
+        for name in language_zips:
+            self.assertEqual(recorded[name], hashlib.sha256(name.encode('ascii')).hexdigest())
+        self.assertNotIn('E-Voice-scratch.zip', recorded)
 
     def test_missing_architecture_is_not_silently_released(self):
         missing = self.source / 'packages-Linux-arm64/E-Voice-Linux-arm64.deb'

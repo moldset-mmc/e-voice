@@ -8,6 +8,19 @@ if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
     if ($LASTEXITCODE -eq 0) { exit 0 }
 }
 
+function Test-RegisteredWinGet {
+    $appInstaller = Get-AppxPackage -Name Microsoft.DesktopAppInstaller
+    if (-not $appInstaller) { return $false }
+    $cli = Join-Path $appInstaller.InstallLocation 'winget.exe'
+    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $false }
+    & $cli --version | Out-Host
+    if ($LASTEXITCODE -ne 0) { return $false }
+    Add-Content -LiteralPath $env:GITHUB_PATH -Value $appInstaller.InstallLocation
+    return $true
+}
+
+if (Test-RegisteredWinGet) { exit 0 }
+
 $arch = $env:RUNNER_ARCH.ToLowerInvariant()
 if ($arch -notin @('x64', 'arm64')) { throw "Unsupported WinGet test runner architecture: $arch" }
 $staging = Join-Path $env:RUNNER_TEMP 'evoice-winget-bootstrap'
@@ -30,10 +43,5 @@ Expand-Archive -LiteralPath (Join-Path $staging 'DesktopAppInstaller_Dependencie
 $frameworks = @(Get-ChildItem -LiteralPath (Join-Path $frameworkRoot $arch) -Filter '*.appx' -File)
 if ($frameworks.Count -ne 3) { throw "Expected three signed App Installer frameworks for $arch." }
 $bundle = Join-Path $staging 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
-Add-AppxPackage -Path $bundle -DependencyPath ($frameworks.FullName)
-$appInstaller = Get-AppxPackage -Name Microsoft.DesktopAppInstaller
-if (-not $appInstaller) { throw 'Microsoft App Installer is not registered for this runner user.' }
-$cli = Join-Path $appInstaller.InstallLocation 'winget.exe'
-& $cli --version
-if ($LASTEXITCODE) { throw 'The registered Microsoft WinGet client could not start.' }
-Add-Content -LiteralPath $env:GITHUB_PATH -Value $appInstaller.InstallLocation
+Add-AppxPackage -Path $bundle -DependencyPath ($frameworks.FullName) -ForceApplicationShutdown
+if (-not (Test-RegisteredWinGet)) { throw 'The registered Microsoft WinGet client could not start.' }

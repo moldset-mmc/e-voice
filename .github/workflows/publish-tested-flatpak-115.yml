@@ -1,0 +1,97 @@
+name: Publish tested Flatpak bundles for v1.1.5
+
+on:
+  push:
+    branches: [codex/flatpak-public]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-flatpak-115
+
+jobs:
+  publish:
+    if: github.repository == 'moldset-mmc/e-voice'
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish both tested bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_tag=v1.1.5
+          build_run=46177805719
+          gh api "repos/$GH_REPO/releases/latest" |
+            jq -e --arg tag "$release_tag" '.tag_name == $tag and (.draft or .prerelease | not)'
+          gh api "repos/$GH_REPO/actions/runs/$build_run" |
+            jq -e '.head_sha == "b7483d2ca3ededfc3b975aa9aca11c75eee30f50"'
+          gh api "repos/$GH_REPO/actions/runs/$build_run/jobs" |
+            jq -e '[
+              .jobs[] |
+              select(.conclusion == "success" and
+                (.name == "flatpak (ubuntu-22.04)" or .name == "flatpak (ubuntu-22.04-arm)"))
+              | .name
+            ] | unique | length == 2'
+
+          mkdir "$RUNNER_TEMP/evoice-flatpak-publish"
+          cd "$RUNNER_TEMP/evoice-flatpak-publish"
+
+          fetch_bundle() {
+            local id=$1 zip_digest=$2 member=$3 filename=$4
+            curl --fail --location --silent --show-error --retry 2 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GH_REPO/actions/artifacts/$id/zip" \
+              --output "$id.zip"
+            printf '%s  %s\n' "$zip_digest" "$id.zip" | sha256sum --check
+            test "$(unzip -Z1 "$id.zip")" = "$member"
+            unzip -p "$id.zip" "$member" > "$filename"
+            test -s "$filename"
+          }
+
+          fetch_bundle 15276662345 9c25538a92ee7b6fdd0150cbeb8e3e1a5749f5a0196793b8ee9b350b606b0d68 \
+            E-Voice-Linux-x86_64.flatpak E-Voice-Linux-amd64.flatpak
+          fetch_bundle 15276013239 49bc460046fe9ca16c144f280afbe37675d617096cccb0efa54c5d22985e8ac4 \
+            E-Voice-Linux-aarch64.flatpak E-Voice-Linux-arm64.flatpak
+
+          bundles=(E-Voice-Linux-amd64.flatpak E-Voice-Linux-arm64.flatpak)
+          sha256sum "${bundles[@]}" > SHA256SUMS-flatpak.txt
+          files=("${bundles[@]}" SHA256SUMS-flatpak.txt)
+          release_endpoint="repos/$GH_REPO/releases/tags/$release_tag"
+          gh api "$release_endpoint" > before.json
+
+          asset_matches() {
+            local snapshot=$1 file=$2
+            local hash
+            hash=$(sha256sum "$file")
+            jq -e --arg file "$file" --arg digest "sha256:${hash%% *}" \
+              'any(.assets[]; .name == $file and .digest == $digest and .state == "uploaded")' "$snapshot"
+          }
+
+          missing=()
+          for file in "${files[@]}"; do
+            if jq -e --arg file "$file" 'any(.assets[]; .name == $file)' before.json >/dev/null; then
+              asset_matches before.json "$file"
+            else
+              missing+=("$file")
+            fi
+          done
+
+          if (( ${#missing[@]} > 0 )); then
+            gh release upload "$release_tag" "${missing[@]}"
+          fi
+
+          for attempt in 1 2 3; do
+            gh api "$release_endpoint" > after.json
+            if asset_matches after.json "${files[0]}" &&
+               asset_matches after.json "${files[1]}" &&
+               asset_matches after.json "${files[2]}"; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1

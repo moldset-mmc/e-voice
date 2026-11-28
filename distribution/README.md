@@ -41,3 +41,5 @@ python distribution/assemble_tested_release.py --output ./release --report ./ver
 ```
 
 The assembly report records the candidate, the verified files and their checksums. The GitHub workflow also records the state of the candidate’s existing manual release check. A live-microphone result remains required for each dialect listed in the candidate’s release QA instructions.
+
+Use [the release notes for these verified 1.2.0 files](release-notes-1.2.0.md) when promoting the staged assembly. They direct English users to the Moonshine ZIP and cover the tested Flatpak downloads.

@@ -14,6 +14,7 @@ from PIL import ImageTk
 from desktop_entry import model_directory
 from dictation import IDLE_RELEASE_MS, transcribe_in_background
 from glass_theme import SURFACE, configure_settings, glass_disc
+from language_import import LanguageImport
 from language_packs import LANGUAGE_LABELS, language_choices
 from preferences import read_settings, write_settings
 from recognition_session import RecognitionSession
@@ -105,10 +106,16 @@ class Desktop:
         self.key_button.bind('<FocusOut>', lambda _e: self.end_capture())
         self.language_var = tk.StringVar(value=LANGUAGE_LABELS[self.config['language']])
         ttk.Label(body, text='Язык диктовки').grid(row=5, column=0, sticky='w', pady=6)
-        self.language_box = ttk.Combobox(body, textvariable=self.language_var, values=tuple(language_choices()),
+        language_controls = ttk.Frame(body, style='Glass.TFrame')
+        language_controls.grid(row=5, column=1, sticky='ew', pady=6)
+        self.language_box = ttk.Combobox(language_controls, textvariable=self.language_var, values=tuple(language_choices()),
                                         state='readonly', width=21)
-        self.language_box.grid(row=5, column=1, sticky='ew', pady=6)
+        self.language_box.pack(side='left', fill='x', expand=True)
         self.language_box.bind('<<ComboboxSelected>>', self.select_language)
+        import_button = ttk.Button(language_controls, text='Импорт ZIP', style='Glass.TButton', width=-1)
+        import_button.pack(side='right', padx=(6, 0))
+        self.language_import = LanguageImport(root, self.events, self.language_box, import_button, self.status)
+        import_button.configure(command=self.language_import.pick)
         for row, (label, var, callback) in enumerate((
             ('Вставлять результат у курсора', self.paste, self.save),
             ('Показывать плавающую кнопку', self.visible, self.show_changed),
@@ -417,6 +424,8 @@ class Desktop:
                 self.finish(value)
             elif action == 'error':
                 self.finish('', value)
+            elif action == 'language_import':
+                self.language_import.finish(value)
         self.root.after(80, self.poll)
 
     def close(self):

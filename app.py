@@ -40,6 +40,7 @@ from dpi_awareness import enable_dpi_awareness
 from choices import ChoicePopup
 from recognition_session import RecognitionSession
 from desktop_entry import model_directory
+from language_import import LanguageImport
 from language_packs import LANGUAGE_LABELS, language_choices
 from dictation import IDLE_RELEASE_MS, transcribe_in_background
 from preferences import read_settings, write_settings
@@ -225,8 +226,12 @@ class Application:
             row=2, column=0, sticky='w', pady=(p(6), 0))
         self.language_box = ttk.Combobox(capture, textvariable=self.language_var, values=tuple(language_choices()),
                                         state='readonly')
-        self.language_box.grid(row=2, column=1, columnspan=2, sticky='ew', pady=(p(6), 0))
+        self.language_box.grid(row=2, column=1, sticky='ew', pady=(p(6), 0))
         self.language_box.bind('<<ComboboxSelected>>', self.select_language)
+        import_button = ttk.Button(capture, text='Импорт ZIP', style='Glass.TButton', width=-1)
+        import_button.grid(row=2, column=2, sticky='ew', padx=(p(6), 0), pady=(p(6), 0))
+        self.language_import = LanguageImport(root, self.events, self.language_box, import_button, self.status)
+        import_button.configure(command=self.language_import.pick)
         ttk.Label(frame, textvariable=self.hotkey_hint, style='Hint.Glass.TLabel', wraplength=p(400)).pack(anchor='w', pady=(p(5), 0))
 
         ttk.Label(frame, text='Поведение', style='Section.Glass.TLabel').pack(anchor='w', pady=(p(15), p(3)))
@@ -535,6 +540,8 @@ class Application:
                 self.finish(value)
             elif name == 'error':
                 self.ready(value)
+            elif name == 'language_import':
+                self.language_import.finish(value)
             elif name == 'show':
                 self.show_settings()
             elif name == 'quick_menu':

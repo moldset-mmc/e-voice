@@ -10,28 +10,20 @@ concurrency:
   cancel-in-progress: true
 jobs:
   winget:
-    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: {persist-credentials: false}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with: {python-version: '3.14.10', architecture: 'x64'}
-      - name: Check the Windows 11 WinGet client
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $false
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable Windows runner is required.' }
-          if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-            Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force
-            Repair-WinGetPackageManager -AllUsers
-            $aliases = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
-            Add-Content -LiteralPath $env:GITHUB_PATH -Value $aliases
-            $env:Path += ";$aliases"
-          }
-          winget.exe --version
-          if ($LASTEXITCODE) { throw 'WinGet bootstrap failed.' }
+      - name: Load the signed Microsoft WinGet client
+        shell: powershell
+        run: .\distribution\winget\prepare-client.ps1
       - name: Install the verified GitHub Release installer through WinGet
         shell: pwsh
         run: |
@@ -74,7 +66,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: winget-qa
+          name: winget-qa-${{ matrix.runner }}
           path: |
             build/channel-windows/
             build/windows-qa/

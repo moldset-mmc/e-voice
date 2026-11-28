@@ -29,9 +29,19 @@ brew tap moldset-mmc/e-voice https://github.com/moldset-mmc/e-voice
 brew install --cask moldset-mmc/e-voice/e-voice
 ```
 
+### Flatpak on Linux
+
+Download the bundle for your processor. Flatpak may fetch the Freedesktop runtime from Flathub during installation. Use an X11 session for global shortcuts and text insertion.
+
+[Flatpak x64](https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Linux-amd64.flatpak) · [Flatpak ARM64](https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Linux-arm64.flatpak) · [Flatpak checksums](https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/SHA256SUMS-flatpak.txt)
+
+```sh
+flatpak install --user --bundle ./E-Voice-Linux-amd64.flatpak
+```
+
 ## Quick start
 
-1. Install E Voice. On Windows, it opens in the system tray and adds a desktop shortcut. Double-click the shortcut to open settings. On macOS, the installer opens the app and adds a desktop shortcut. On Linux, launch E Voice from your application menu after installing the DEB, or run `./EVoice/EVoice` from the directory where you unpacked the portable archive.
+1. Install E Voice. On Windows, it opens in the system tray and adds a desktop shortcut. Double-click the shortcut to open settings. On macOS, the installer opens the app and adds a desktop shortcut. On Linux, launch E Voice from your application menu after installing the DEB or Flatpak, or run `./EVoice/EVoice` from the directory where you unpacked the portable archive.
 2. Allow microphone access. On macOS, also allow Accessibility for text insertion and Input Monitoring for global gestures and shortcuts.
 3. Put the cursor in a text field. Press `Ctrl + Alt + Space`, speak, then press it again to stop and insert the result. The Windows tray menu and the floating microphone also start and stop dictation. On Wayland, use the floating microphone and paste the result from the clipboard.
 

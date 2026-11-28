@@ -1,0 +1,86 @@
+name: Provide individual language ZIPs for E Voice 1.2.0 QA
+
+on:
+  push:
+    branches: [codex/language-qa-downloads]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  language-archives:
+    if: github.repository == 'moldset-mmc/e-voice'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and extract the original language archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact=15276937268
+          digest=2c843294d2ed09dfce82dd4dab0a848b6243a7a3726b43afbf087a1699b438d3
+          sha=0b6cb6885b120f75d33db1aeba90aeed9214ccda
+          run=46179926766
+          endpoint="repos/$GH_REPO/actions/artifacts/$artifact"
+          gh api "$endpoint" |
+            jq -e --arg digest "sha256:$digest" --arg sha "$sha" --argjson run "$run" \
+              '.name == "language-packs" and .digest == $digest and
+               .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha'
+          gh api "repos/$GH_REPO/actions/runs/$run/jobs" |
+            jq -e 'any(.jobs[]; .name == "language-packs" and .conclusion == "success")'
+          mkdir "$RUNNER_TEMP/evoice-language-qa"
+          cd "$RUNNER_TEMP/evoice-language-qa"
+          curl --fail --location --silent --show-error --retry 2 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/$endpoint/zip" --output original.zip
+          printf '%s  original.zip\n' "$digest" | sha256sum --check
+          expected=$(printf 'E-Voice-Language-%s.zip\n' de en es fr ro)
+          actual=$(unzip -Z1 original.zip | LC_ALL=C sort)
+          test "$expected" = "$actual"
+          unzip -q original.zip
+          sha256sum E-Voice-Language-*.zip
+      - name: Preserve Romanian for manual testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: E-Voice-1.2.0-Romanian-ro-0b6cb68
+          path: ${{ runner.temp }}/evoice-language-qa/E-Voice-Language-ro.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Preserve English for manual testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: E-Voice-1.2.0-English-en-0b6cb68
+          path: ${{ runner.temp }}/evoice-language-qa/E-Voice-Language-en.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Preserve Spanish for manual testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: E-Voice-1.2.0-Spanish-es-0b6cb68
+          path: ${{ runner.temp }}/evoice-language-qa/E-Voice-Language-es.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Preserve French for manual testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: E-Voice-1.2.0-French-fr-0b6cb68
+          path: ${{ runner.temp }}/evoice-language-qa/E-Voice-Language-fr.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Preserve German for manual testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: E-Voice-1.2.0-German-de-0b6cb68
+          path: ${{ runner.temp }}/evoice-language-qa/E-Voice-Language-de.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

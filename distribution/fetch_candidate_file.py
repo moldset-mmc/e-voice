@@ -20,7 +20,7 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def fetch(filename, entry, directory, api, token):
+def download_artifact(entry, archive, api, token):
     url = f'{api}/repos/moldset-mmc/e-voice/actions/artifacts/{entry["artifact_id"]}'
     headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'}
     with urlopen(Request(url, headers=headers), timeout=25) as response:
@@ -28,21 +28,25 @@ def fetch(filename, entry, directory, api, token):
     run = artifact['workflow_run']
     if (artifact['expired'] or artifact['digest'] != f'sha256:{entry["artifact_sha256"]}'
             or run['id'] != entry['run_id'] or run['head_sha'] != entry['run_commit']):
-        raise ValueError(f'GitHub metadata does not match the pinned artifact for {filename}')
+        raise ValueError(f'GitHub metadata does not match pinned artifact {entry["artifact_id"]}')
 
+    result = subprocess.run(
+        ['curl', '--silent', '--show-error', '--fail', '--location', '--retry', '2',
+         '--max-time', '240', '--header', f'Authorization: Bearer {token}',
+         '--header', 'Accept: application/vnd.github+json', '--output', str(archive), f'{url}/zip'],
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(f'GitHub download failed for artifact {entry["artifact_id"]}')
+    if archive.stat().st_size != artifact['size_in_bytes'] or sha256(archive) != entry['artifact_sha256']:
+        raise ValueError(f'GitHub checksum mismatch for artifact {entry["artifact_id"]}')
+
+
+def fetch(filename, entry, directory, api, token):
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=directory) as temporary:
         archive = Path(temporary) / 'artifact.zip'
-        result = subprocess.run(
-            ['curl', '--silent', '--show-error', '--fail', '--location', '--retry', '2',
-             '--max-time', '180', '--header', f'Authorization: Bearer {token}',
-             '--header', 'Accept: application/vnd.github+json', '--output', str(archive), f'{url}/zip'],
-            check=False,
-        )
-        if result.returncode:
-            raise ValueError(f'GitHub artifact download failed for {filename}')
-        if archive.stat().st_size != artifact['size_in_bytes'] or sha256(archive) != entry['artifact_sha256']:
-            raise ValueError(f'GitHub artifact checksum mismatch for {filename}')
+        download_artifact(entry, archive, api, token)
         extracted = Path(temporary) / filename
         with ZipFile(archive) as zipped:
             if zipped.namelist().count(filename) != 1:

@@ -1,0 +1,83 @@
+name: Verify exact E Voice 1.2.0 release assembly
+
+on:
+  push:
+    branches: [codex/assemble-tested-1.2.0]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  assemble:
+    if: github.repository == 'moldset-mmc/e-voice'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: release/1.2.0
+          path: candidate-source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10'}
+      - name: Verify the native and distribution build runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pin=distribution/candidate-1.2.0.json
+          for type in native distribution; do
+            if [[ "$type" == native ]]; then
+              run=$(jq -r .release_run "$pin")
+              revision=$(jq -r .candidate "$pin")
+            else
+              run=$(jq -r .channels.workflow_run "$pin")
+              revision=$(jq -r .channels.workflow_commit "$pin")
+            fi
+            gh api "repos/$GH_REPO/actions/runs/$run" |
+              jq -e --arg revision "$revision" '.head_sha == $revision and .status == "completed" and .conclusion == "success"'
+          done
+          revision=$(jq -r .candidate "$pin")
+          git -C candidate-source merge-base --is-ancestor "$revision" HEAD
+          files=$(git -C candidate-source diff --name-only "$revision" HEAD)
+          [[ -z "$files" || "$files" == 'release-qa/v1.2.0.json' ]]
+          test "$(cat candidate-source/VERSION)" = '1.2.0'
+      - name: Assemble native installers, packs, notices and tested Flatpak bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python distribution/assemble_tested_release.py --output "$RUNNER_TEMP/evoice-release" \
+            --report "$RUNNER_TEMP/evoice-release-plan.json"
+      - name: Check the existing manual release requirement against the same files
+        working-directory: candidate-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/evoice-release-plan.json"
+          if [[ -f release-qa/v1.2.0.json ]]; then
+            test "$(jq -r .candidate release-qa/v1.2.0.json)" = "$(jq -r .candidate "$report")"
+            python -m tools.check_language_release --tag v1.2.0 --release-directory "$RUNNER_TEMP/evoice-release"
+            manual=passed
+          else
+            manual=pending
+            echo 'Publication requires the recorded manual installation and microphone QA.'
+          fi
+          checked=$(git rev-parse HEAD)
+          jq --arg manual "$manual" --arg checked "$checked" \
+            '.manual_qa = $manual | .checked_source = $checked' "$report" > "$RUNNER_TEMP/evoice-checked-release.json"
+          cat "$RUNNER_TEMP/evoice-checked-release.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-release-plan-1.2.0
+          path: |
+            ${{ runner.temp }}/evoice-checked-release.json
+            ${{ runner.temp }}/evoice-release/SHA256SUMS.txt
+            ${{ runner.temp }}/evoice-release/SHA256SUMS-flatpak.txt
+          if-no-files-found: error

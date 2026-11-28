@@ -64,5 +64,80 @@
         "report_id": 15278089382
       }
     }
+  },
+  "release_inputs": {
+    "license_companion": "E-Voice-1.2.0-Licenses-and-Sources.zip",
+    "metadata": {
+      "artifact_id": 15277536913,
+      "artifact_sha256": "7617737e7883c5933c65cc39a26be357dd55deb7178bd57e5881437191b51b31",
+      "run_id": 46179926766,
+      "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+      "members": [
+        "SHA256SUMS.txt",
+        "E-Voice-1.2.0-Licenses-and-Sources.zip"
+      ]
+    },
+    "packages": [
+      {
+        "artifact_id": 15277346779,
+        "artifact_sha256": "7b8d91769fec173cbd73f73abd563e12cbc91a920e87c3940e0d98b8c23d30c3",
+        "run_id": 46179926766,
+        "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+        "members": [
+          "E-Voice-Setup-x64.exe"
+        ]
+      },
+      {
+        "artifact_id": 15277370822,
+        "artifact_sha256": "6f1bd43572b08552f25427fd2f156d73630bce9aaf618101580c92dcf3276be3",
+        "run_id": 46179926766,
+        "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+        "members": [
+          "E-Voice-macOS-arm64.pkg"
+        ]
+      },
+      {
+        "artifact_id": 15277800756,
+        "artifact_sha256": "e925a11b329bce9ab8f35c00942f4ec61a14b686f1594dcdce14fa8f29f6a49a",
+        "run_id": 46179926766,
+        "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+        "members": [
+          "E-Voice-macOS-x86_64.pkg"
+        ]
+      },
+      {
+        "artifact_id": 15276929019,
+        "artifact_sha256": "7b7205dfd972f9fb12c4f8ceb030a3f4c579532c41df98695c6af1b01ecfc3c6",
+        "run_id": 46179926766,
+        "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+        "members": [
+          "E-Voice-Linux-amd64.deb",
+          "E-Voice-Linux-amd64.tar.gz"
+        ]
+      },
+      {
+        "artifact_id": 15276923985,
+        "artifact_sha256": "8d96528100ff6c1879a473004d60c7530fb94b4b2aee246da4acb461bc786475",
+        "run_id": 46179926766,
+        "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+        "members": [
+          "E-Voice-Linux-arm64.deb",
+          "E-Voice-Linux-arm64.tar.gz"
+        ]
+      },
+      {
+        "artifact_id": 15276937268,
+        "artifact_sha256": "2c843294d2ed09dfce82dd4dab0a848b6243a7a3726b43afbf087a1699b438d3",
+        "run_id": 46179926766,
+        "run_commit": "0b6cb6885b120f75d33db1aeba90aeed9214ccda",
+        "members": [
+          "E-Voice-Language-de.zip",
+          "E-Voice-Language-en.zip",
+          "E-Voice-Language-es.zip",
+          "E-Voice-Language-fr.zip",
+          "E-Voice-Language-ro.zip"
+        ]
+      }
+    ]
   }
 }

@@ -35,11 +35,24 @@ function Invoke-InstallAttempt([string]$label, [string[]]$arguments) {
     try {
         if (-not $process.WaitForExit(90000)) {
             try {
-                $setupProcesses = "Name = 'winget.exe' OR Name LIKE 'E-Voice-Setup%' OR Name LIKE 'Moldset.EVoice%'"
+                $setupProcesses = "Name = 'winget.exe' OR Name LIKE 'E-Voice-Setup%' OR Name LIKE 'Moldset.EVoice%' OR ParentProcessId = $($process.Id)"
                 Get-CimInstance Win32_Process -Filter $setupProcesses |
                     Select-Object Name, ProcessId, ParentProcessId, CommandLine |
                     ConvertTo-Json |
                     Set-Content -LiteralPath (Join-Path $reportDirectory "$label-processes.json")
+                $windows = @(Get-Process | Where-Object { $_.MainWindowTitle } |
+                    Select-Object ProcessName, Id, SessionId, MainWindowTitle)
+                $securityProcesses = @(Get-Process -Name smartscreen,consent -ErrorAction SilentlyContinue |
+                    Select-Object ProcessName, Id, SessionId, MainWindowTitle)
+                $downloadedSetup = Join-Path $env:TEMP 'WinGet/Moldset.EVoice.1.1.5/E-Voice-Setup-x64.exe'
+                $downloadedSignature = if (Test-Path -LiteralPath $downloadedSetup -PathType Leaf) {
+                    (Get-AuthenticodeSignature -LiteralPath $downloadedSetup).Status.ToString()
+                }
+                @{
+                    desktop_windows = $windows
+                    security_processes = $securityProcesses
+                    downloaded_setup_signature = $downloadedSignature
+                } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $reportDirectory "$label-desktop.json")
             } finally {
                 if (-not $process.HasExited) {
                     $process.Kill($true)

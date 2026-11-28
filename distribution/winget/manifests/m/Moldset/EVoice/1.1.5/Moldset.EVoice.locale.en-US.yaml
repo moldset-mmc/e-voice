@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: Moldset.EVoice
+PackageVersion: 1.1.5
+PackageLocale: en-US
+Publisher: E Voice
+PublisherUrl: https://github.com/moldset-mmc/e-voice
+PublisherSupportUrl: https://github.com/moldset-mmc/e-voice/issues
+PackageName: E Voice
+PackageUrl: https://moldset-mmc.github.io/e-voice/
+License: MIT
+LicenseUrl: https://github.com/moldset-mmc/e-voice/blob/v1.1.5/LICENSE
+ShortDescription: Offline desktop dictation
+Description: Dictate English and Russian offline with a local speech recognition model. Use a hotkey to send dictated text to the active application.
+Moniker: e-voice
+Tags:
+  - dictation
+  - offline
+  - speech-to-text
+Agreements:
+  - AgreementLabel: Microsoft Visual C++ Runtime Terms
+    Agreement: E Voice includes Microsoft Visual C++ runtime components. Review their terms before installing.
+    AgreementUrl: https://github.com/moldset-mmc/e-voice/blob/v1.1.5/installer/windows-runtime-terms.txt
+ReleaseNotesUrl: https://github.com/moldset-mmc/e-voice/releases/tag/v1.1.5
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: Moldset.EVoice
+PackageVersion: 1.1.5
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ACCEPTRUNTIMETERMS=1
+  SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /ACCEPTRUNTIMETERMS=1
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Setup-x64.exe
+    InstallerSha256: 7700C0B32721F30ED774DACFAD5F8CFBED9F8C8D38590DAA292DF211BD9309D4
+    ProductCode: '{65E8EF72-F3A8-48DB-9F34-FD4AD3EE6E95}_is1'
+ManifestType: installer
+ManifestVersion: 1.10.0

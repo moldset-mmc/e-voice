@@ -1,0 +1,154 @@
+name: Install E Voice through desktop package managers
+on:
+  push:
+    branches: [codex/distribution]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: distribution-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  winget:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10'}
+      - name: Install the verified GitHub Release installer through WinGet
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable Windows runner is required.' }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/E Voice/EVoice.exe'
+          if (Test-Path -LiteralPath $exe) { throw 'E Voice is already installed on this runner.' }
+          if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force
+            Repair-WinGetPackageManager -AllUsers
+            $env:Path += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          }
+          winget.exe --version
+          if ($LASTEXITCODE) { throw 'WinGet bootstrap failed.' }
+          New-Item -Path 'build/channel-windows' -ItemType Directory -Force | Out-Null
+          $manifest = 'distribution/winget/manifests/m/Moldset/EVoice/1.1.5'
+          $validation = winget.exe validate --manifest $manifest 2>&1
+          $validationCode = $LASTEXITCODE
+          $validation | Write-Output
+          $warnings = @($validation | Select-String 'Manifest Warning:')
+          $publisherWarning = ($validationCode -eq -1978335192 -and $warnings.Count -eq 1 -and
+            $warnings[0].Line -match 'Field usage requires verified publishers\. \[Agreement\]')
+          if ($validationCode -ne 0 -and -not $publisherWarning) { throw 'WinGet rejected the manifests.' }
+          winget.exe settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { throw 'WinGet could not enable local manifests in this runner.' }
+          try {
+            $flag = @('--manifest', $manifest, '--silent', '--disable-interactivity', '--accept-source-agreements')
+            winget.exe install @flag --log "$PWD/build/channel-windows/declined.log"
+            if (-not $LASTEXITCODE -or (Test-Path -LiteralPath $exe)) {
+              throw 'WinGet installed E Voice before the user accepted the runtime terms.'
+            }
+            winget.exe install @flag --accept-package-agreements --log "$PWD/build/channel-windows/install.log"
+            if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $exe)) { throw 'WinGet installation failed.' }
+            $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{65E8EF72-F3A8-48DB-9F34-FD4AD3EE6E95}_is1'
+            $product = Get-ItemProperty -LiteralPath $uninstall
+            if ($product.DisplayName -ne 'E Voice' -or $product.DisplayVersion -ne '1.1.5') {
+              throw 'WinGet installed a different application or version.'
+            }
+          } finally {
+            winget.exe settings --disable LocalManifestFiles
+          }
+          $pywin32 = ((Select-String -Path requirements.lock.txt -Pattern '^pywin32==').Line -split ';')[0]
+          python -m pip install $pywin32
+          if ($LASTEXITCODE) { throw 'WinGet smoke-test dependencies failed to install.' }
+          python installer/check_windows.py $exe
+          if ($LASTEXITCODE) { throw 'WinGet-installed E Voice failed its speech or desktop checks.' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: winget-qa
+          path: |
+            build/channel-windows/
+            build/windows-qa/
+            build/qa-*.json
+  homebrew:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.14.10'}
+      - name: Install E Voice through a Homebrew tap and check first launch
+        shell: bash
+        run: |
+          app="$HOME/Applications/E Voice.app"
+          test ! -e "$app"
+          mkdir -p build "$RUNNER_TEMP/evoice-tap/Casks"
+          cp distribution/homebrew/Casks/e-voice.rb "$RUNNER_TEMP/evoice-tap/Casks/"
+          git -C "$RUNNER_TEMP/evoice-tap" init -q
+          git -C "$RUNNER_TEMP/evoice-tap" add Casks
+          git -C "$RUNNER_TEMP/evoice-tap" -c user.name='E Voice CI' -c user.email='ci@example.invalid' commit -qm 'Test the E Voice cask'
+          brew tap moldset-mmc/e-voice "$RUNNER_TEMP/evoice-tap"
+          brew install --cask moldset-mmc/e-voice/e-voice
+          python -m pip install -r requirements.lock.txt
+          python - <<'PY'
+          from tools.check_mac_install import APP, SHORTCUT, visible_pid, wait_for
+
+          assert SHORTCUT.is_symlink() and SHORTCUT.samefile(APP)
+          wait_for(visible_pid, 'first visible launch after Homebrew installation')
+          PY
+          sandbox-exec -p '(version 1)(allow default)(deny network*)' "$app/Contents/MacOS/EVoice" --transcribe tests/fixtures/russian-example.wav --output build/qa-homebrew-offline.json
+          python -c "import json; assert 'похвал' in json.load(open('build/qa-homebrew-offline.json', encoding='utf-8'))['text'].casefold()"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: homebrew-qa-${{ matrix.runner }}
+          path: build/qa-homebrew-offline.json
+  flatpak:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Build and install E Voice in a local Flatpak repository
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flatpak flatpak-builder xvfb xauth openbox xdg-user-dirs
+          flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --user --install-deps-from=flathub --install --force-clean -y build/channel-flatpak distribution/flatpak/io.github.moldset_mmc.EVoice.yml
+      - name: Check installed Flatpak speech and X11 interaction
+        shell: bash
+        run: |
+          app=io.github.moldset_mmc.EVoice
+          mkdir -p "$HOME/Downloads" build
+          xdg-user-dirs-update --set DOWNLOAD "$HOME/Downloads"
+          speech="$HOME/Downloads/evoice-russian-example.wav"
+          cp tests/fixtures/russian-example.wav "$speech"
+          flatpak run --command=sh "$app" -c 'e-voice --transcribe "$1" --output "$XDG_DATA_HOME/qa-flatpak-speech.json"' qa "$speech"
+          xvfb-run -a bash -s -- "$app" "$speech" <<'BASH'
+          set -e
+          openbox >/tmp/evoice-flatpak-wm.log 2>&1 &
+          exec flatpak run --command=sh "$1" -c 'e-voice --test-audio "$1" --interaction-test "$XDG_DATA_HOME/qa-flatpak-interaction.json"' qa "$2"
+          BASH
+          cp "$HOME/.var/app/$app/data/"qa-flatpak-*.json build/
+          python3 -c "import json; assert 'похвал' in json.load(open('build/qa-flatpak-speech.json', encoding='utf-8'))['text'].casefold(); assert json.load(open('build/qa-flatpak-interaction.json', encoding='utf-8'))['passed']"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: flatpak-qa-${{ matrix.runner }}
+          path: |
+            build/qa-flatpak-*.json
+            ~/.var/app/io.github.moldset_mmc.EVoice/data/qa-flatpak-*.json

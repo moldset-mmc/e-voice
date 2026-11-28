@@ -1,0 +1,15 @@
+# E Voice desktop package managers
+
+These manifests use the public GitHub Release 1.1.5. The distribution workflow tests that release on disposable runners. The language release uses its own build and manual dictation checks.
+
+| Channel | Local packaging files | Checks |
+| --- | --- | --- |
+| WinGet | `winget/manifests/m/Moldset/EVoice/1.1.5/` | Validate the manifest, check that unattended setup requires acceptance of the bundled runtime terms, and run the installed program. |
+| Homebrew | `homebrew/Casks/e-voice.rb` | Install the package for the current user on Intel and Apple Silicon, verify the desktop shortcut and check offline recognition. |
+| Flatpak | `flatpak/io.github.moldset_mmc.EVoice.yml` | Build from the x64 and ARM64 Linux archives, install in a user repository, and check recognition and desktop interaction on X11. |
+
+The WinGet validator reports that the agreement field requires a verified publisher. The workflow in this repository allows that specific warning for its local install test. Resolve publisher verification before submitting the manifest to the WinGet community repository. [WinGet manifest submission](https://learn.microsoft.com/en-us/windows/package-manager/package/repository)
+
+The Mac installer is designed for the current user’s home. The cask calls the vendor package with `CurrentUserHomeDirectory`. [Homebrew installer stanza](https://docs.brew.sh/Cask-Cookbook#stanza-installer)
+
+The Flatpak manifest reads the Downloads folder for local files chosen by the user. The source includes the published application, library notices and model. Corresponding source packages are available with the release. [Release 1.1.5](https://github.com/moldset-mmc/e-voice/releases/tag/v1.1.5)

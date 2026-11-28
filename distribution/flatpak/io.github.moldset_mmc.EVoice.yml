@@ -1,0 +1,37 @@
+app-id: io.github.moldset_mmc.EVoice
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: e-voice
+build-options:
+  strip: false
+  no-debuginfo: true
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=pulseaudio
+  - --filesystem=xdg-download:ro
+modules:
+  - name: e-voice
+    buildsystem: simple
+    build-commands:
+      - install -d /app/lib/e-voice /app/bin
+      - install -m 755 EVoice /app/lib/e-voice/EVoice
+      - cp -a _internal /app/lib/e-voice/
+      - ln -s ../lib/e-voice/EVoice /app/bin/e-voice
+      - install -Dm644 io.github.moldset_mmc.EVoice.desktop /app/share/applications/io.github.moldset_mmc.EVoice.desktop
+      - install -Dm644 io.github.moldset_mmc.EVoice.metainfo.xml /app/share/metainfo/io.github.moldset_mmc.EVoice.metainfo.xml
+      - install -Dm644 _internal/e-voice.png /app/share/icons/hicolor/256x256/apps/io.github.moldset_mmc.EVoice.png
+    sources:
+      - type: archive
+        url: https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Linux-amd64.tar.gz
+        sha256: ddc43a9cb33f4bafcbd2929076beeb23f6f604f5aaa8cfaf8be17ca1eec18bba
+        only-arches: [x86_64]
+      - type: archive
+        url: https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/E-Voice-Linux-arm64.tar.gz
+        sha256: ee9374f3fff240df556a46422f160a14959bbc8cbd80725a3ef4177fe2781a3b
+        only-arches: [aarch64]
+      - type: file
+        path: io.github.moldset_mmc.EVoice.desktop
+      - type: file
+        path: io.github.moldset_mmc.EVoice.metainfo.xml

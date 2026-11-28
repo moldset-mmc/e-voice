@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.moldset_mmc.EVoice</id>
+  <name>E Voice</name>
+  <summary>Offline desktop dictation</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.moldset_mmc">
+    <name>E Voice</name>
+  </developer>
+  <description>
+    <p>Dictate English and Russian on your computer with a local speech recognition model. Use a hotkey to start dictation and send the text to the active application.</p>
+    <p>E Voice uses an X11 desktop session for its global keyboard shortcut and text insertion.</p>
+  </description>
+  <launchable type="desktop-id">io.github.moldset_mmc.EVoice.desktop</launchable>
+  <url type="homepage">https://moldset-mmc.github.io/e-voice/</url>
+  <url type="bugtracker">https://github.com/moldset-mmc/e-voice/issues</url>
+  <url type="vcs-browser">https://github.com/moldset-mmc/e-voice</url>
+  <content_rating type="oars-1.1"/>
+</component>

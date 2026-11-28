@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=E Voice
+Comment=Offline desktop dictation
+Exec=e-voice
+Icon=io.github.moldset_mmc.EVoice
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;voice;speech;offline;

@@ -26,38 +26,13 @@ jobs:
         run: .\distribution\winget\prepare-client.ps1
       - name: Install the verified GitHub Release installer through WinGet
         shell: pwsh
+        run: .\distribution\winget\check-install.ps1
+      - name: Check the WinGet-installed application
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           $exe = Join-Path $env:LOCALAPPDATA 'Programs/E Voice/EVoice.exe'
-          if (Test-Path -LiteralPath $exe) { throw 'E Voice is already installed on this runner.' }
-          New-Item -Path 'build/channel-windows' -ItemType Directory -Force | Out-Null
-          $manifest = 'distribution/winget/manifests/m/Moldset/EVoice/1.1.5'
-          $validation = winget.exe validate --manifest $manifest 2>&1
-          $validationCode = $LASTEXITCODE
-          $validation | Write-Output
-          $warnings = @($validation | Select-String 'Manifest Warning:')
-          $publisherWarning = ($validationCode -eq -1978335192 -and $warnings.Count -eq 1 -and
-            $warnings[0].Line -match 'Field usage requires verified publishers\. \[Agreement\]')
-          if ($validationCode -ne 0 -and -not $publisherWarning) { throw 'WinGet rejected the manifests.' }
-          winget.exe settings --enable LocalManifestFiles
-          if ($LASTEXITCODE) { throw 'WinGet could not enable local manifests in this runner.' }
-          try {
-            $flag = @('--manifest', $manifest, '--architecture', 'x64', '--silent', '--disable-interactivity', '--accept-source-agreements')
-            winget.exe install @flag --log "$PWD/build/channel-windows/declined.log"
-            if (-not $LASTEXITCODE -or (Test-Path -LiteralPath $exe)) {
-              throw 'WinGet installed E Voice before the user accepted the runtime terms.'
-            }
-            winget.exe install @flag --accept-package-agreements --log "$PWD/build/channel-windows/install.log"
-            if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $exe)) { throw 'WinGet installation failed.' }
-            $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{65E8EF72-F3A8-48DB-9F34-FD4AD3EE6E95}_is1'
-            $product = Get-ItemProperty -LiteralPath $uninstall
-            if ($product.DisplayName -ne 'E Voice' -or $product.DisplayVersion -ne '1.1.5') {
-              throw 'WinGet installed a different application or version.'
-            }
-          } finally {
-            winget.exe settings --disable LocalManifestFiles
-          }
           $pywin32 = ((Select-String -Path requirements.lock.txt -Pattern '^pywin32==').Line -split ';')[0]
           python -m pip install $pywin32
           if ($LASTEXITCODE) { throw 'WinGet smoke-test dependencies failed to install.' }

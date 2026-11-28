@@ -10,11 +10,11 @@ TIMEOUT_CAP = 1800.0
 TIMEOUT_FLOOR = 60.0
 
 
-def _recognize(connection, model_directory):
+def _recognize(connection, model_directory, language=None):
     from speech_engine import SpeechEngine
     try:
         try:
-            engine = SpeechEngine(model_directory)
+            engine = SpeechEngine(model_directory, language) if language else SpeechEngine(model_directory)
             error = None
         except Exception as exc:
             engine, error = None, str(exc)
@@ -36,8 +36,9 @@ def _recognize(connection, model_directory):
 
 
 class RecognitionSession:
-    def __init__(self, model_directory):
+    def __init__(self, model_directory, language=None):
         self.model_directory = model_directory
+        self.language = language
         self.process = self.connection = None
         self._close_lock = threading.Lock()
         self._request_lock = threading.Lock()
@@ -49,7 +50,7 @@ class RecognitionSession:
         self.close()
         context = mp.get_context('spawn')
         local, remote = context.Pipe()
-        process = context.Process(target=_recognize, args=(remote, self.model_directory), daemon=True)
+        process = context.Process(target=_recognize, args=(remote, self.model_directory, self.language), daemon=True)
         try:
             process.start()
         except BaseException:
@@ -58,6 +59,12 @@ class RecognitionSession:
         finally:
             remote.close()
         self.connection, self.process = local, process
+
+    def set_language(self, directory, language):
+        if self.language == language:
+            return
+        self.close()
+        self.model_directory, self.language = directory, language
 
     def transcribe(self, audio, test_file=None, rate=16000, timeout=None):
         """Budget one deadline for the whole IPC exchange, including a full pipe."""

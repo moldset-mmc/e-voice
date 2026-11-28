@@ -16,7 +16,7 @@ def read_settings(path):
     for key in ('autopaste', 'show_float', 'triple_click', 'auto_hide_recording'):
         if isinstance(data.get(key), bool):
             result[key] = data[key]
-    for key in ('hotkey', 'microphone'):
+    for key in ('hotkey', 'microphone', 'language'):
         if isinstance(data.get(key), str):
             result[key] = data[key]
     point = data.get('floating_position')

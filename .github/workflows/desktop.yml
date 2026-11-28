@@ -162,6 +162,7 @@ jobs:
             RELEASE_TAG="v$version"
           fi
           python build_release.py --collect-artifacts package --release-directory release --release-tag "$RELEASE_TAG"
+          python -m tools.check_language_release --tag "$RELEASE_TAG" --release-directory release
       - name: Assemble matching sources and notices from the build artifacts
         run: |
           python tools/source_companion.py package release

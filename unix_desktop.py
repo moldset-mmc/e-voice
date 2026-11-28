@@ -14,6 +14,7 @@ from PIL import ImageTk
 from desktop_entry import model_directory
 from dictation import IDLE_RELEASE_MS, transcribe_in_background
 from glass_theme import SURFACE, configure_settings, glass_disc
+from language_packs import LANGUAGE_LABELS, language_choices
 from preferences import read_settings, write_settings
 from recognition_session import RecognitionSession
 from speech_engine import Recorder
@@ -53,7 +54,11 @@ class Desktop:
         self.config = {} if test_audio else read_settings(self.path)
         self.events = queue.Queue()
         self.recorder = Recorder(self.events)
-        self.engine = RecognitionSession(model_directory())
+        language = self.config.get('language', '')
+        if language not in language_choices().values():
+            language = ''
+        self.config['language'] = language
+        self.engine = RecognitionSession(model_directory(language), language)
         self.io = DesktopInput(root, self.events)
         self.state, self.text = 'ready', ''
         self.last_target = self.target = self.idle = self.capture = None
@@ -98,17 +103,23 @@ class Desktop:
         self.key_button.grid(row=4, column=1, sticky='ew')
         self.key_button.bind('<KeyPress>', self.keypress)
         self.key_button.bind('<FocusOut>', lambda _e: self.end_capture())
+        self.language_var = tk.StringVar(value=LANGUAGE_LABELS[self.config['language']])
+        ttk.Label(body, text='Язык диктовки').grid(row=5, column=0, sticky='w', pady=6)
+        self.language_box = ttk.Combobox(body, textvariable=self.language_var, values=tuple(language_choices()),
+                                        state='readonly', width=21)
+        self.language_box.grid(row=5, column=1, sticky='ew', pady=6)
+        self.language_box.bind('<<ComboboxSelected>>', self.select_language)
         for row, (label, var, callback) in enumerate((
             ('Вставлять результат у курсора', self.paste, self.save),
             ('Показывать плавающую кнопку', self.visible, self.show_changed),
             ('Вызывать тройным щелчком', self.triple, self.bind_inputs),
-            ('Скрывать кнопку во время записи', self.auto_hide, self.save)), 5):
+            ('Скрывать кнопку во время записи', self.auto_hide, self.save)), 6):
             ttk.Checkbutton(body, text=label, variable=var, command=callback).grid(row=row, columnspan=2, sticky='w')
         self.preview = tk.Text(body, height=3, width=34, wrap='word', relief='flat', state='disabled')
-        self.preview.grid(row=9, columnspan=2, sticky='ew', pady=7)
+        self.preview.grid(row=10, columnspan=2, sticky='ew', pady=7)
         self.copy = ttk.Button(body, text='Скопировать', style='Glass.TButton', state='disabled', command=self.copy_result)
-        self.copy.grid(row=10, column=1, sticky='e')
-        ttk.Button(body, text='Выход', command=self.close).grid(row=10, column=0, sticky='w')
+        self.copy.grid(row=11, column=1, sticky='e')
+        ttk.Button(body, text='Выход', command=self.close).grid(row=11, column=0, sticky='w')
         self.orb = tk.Toplevel(root)
         self.orb.withdraw()
         self.orb.title('E Voice')
@@ -271,6 +282,21 @@ class Desktop:
             write_settings(self.path, self.config)
         except OSError:
             self.status.set('Не удалось сохранить настройки.')
+
+    def select_language(self, _event):
+        old = self.config['language']
+        if self.state != 'ready':
+            self.language_var.set(LANGUAGE_LABELS[old])
+            return
+        choice = language_choices().get(self.language_var.get(), old)
+        try:
+            self.engine.set_language(model_directory(choice), choice)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.language_var.set(LANGUAGE_LABELS[old])
+            self.status.set(str(exc))
+            return
+        self.config['language'] = choice
+        self.save()
 
     def toggle(self):
         if self.state == 'transcribing':

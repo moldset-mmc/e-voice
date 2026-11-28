@@ -39,6 +39,8 @@ from mouse_gesture import MouseGesture
 from dpi_awareness import enable_dpi_awareness
 from choices import ChoicePopup
 from recognition_session import RecognitionSession
+from desktop_entry import model_directory
+from language_packs import LANGUAGE_LABELS, language_choices
 from dictation import IDLE_RELEASE_MS, transcribe_in_background
 from preferences import read_settings, write_settings
 
@@ -103,7 +105,6 @@ class Application:
         self.test_mode = test_mode
         self.events = queue.Queue()
         self.recorder = Recorder(self.events)
-        self.session = RecognitionSession(BASE / 'models' / 'gigaam-v3')
         self.idle_release = None
         self.model_idle_ms = IDLE_RELEASE_MS
         self.state = 'loading'
@@ -124,6 +125,11 @@ class Application:
         self.test_audio = test_audio
         self.config_path = DATA_DIR / 'settings.json'
         self.config = {} if test_mode else read_settings(self.config_path)
+        language = self.config.get('language', '')
+        if language not in language_choices().values():
+            language = ''
+        self.config['language'] = language
+        self.session = RecognitionSession(model_directory(language), language)
         self.make_window()
         self.install_hotkey(self.key_var.get())
         self.make_tray()
@@ -214,6 +220,13 @@ class Application:
         self.hotkey_button.bind('<FocusOut>', self.cancel_hotkey_capture)
         ttk.Button(capture, text='Сбросить', command=self.reset_hotkey, style='Glass.TButton').grid(
             row=1, column=2, sticky='ew', padx=(p(6), 0), pady=(p(6), 0))
+        self.language_var = tk.StringVar(value=LANGUAGE_LABELS[self.config['language']])
+        ttk.Label(capture, text='Язык диктовки', style='Glass.TLabel').grid(
+            row=2, column=0, sticky='w', pady=(p(6), 0))
+        self.language_box = ttk.Combobox(capture, textvariable=self.language_var, values=tuple(language_choices()),
+                                        state='readonly')
+        self.language_box.grid(row=2, column=1, columnspan=2, sticky='ew', pady=(p(6), 0))
+        self.language_box.bind('<<ComboboxSelected>>', self.select_language)
         ttk.Label(frame, textvariable=self.hotkey_hint, style='Hint.Glass.TLabel', wraplength=p(400)).pack(anchor='w', pady=(p(5), 0))
 
         ttk.Label(frame, text='Поведение', style='Section.Glass.TLabel').pack(anchor='w', pady=(p(15), p(3)))
@@ -364,6 +377,21 @@ class Application:
             write_settings(self.config_path, self.config)
         except OSError:
             self.status.set('Настройки работают, но сохранить их на диск не удалось.')
+
+    def select_language(self, _event):
+        old = self.config['language']
+        if self.state != 'ready':
+            self.language_var.set(LANGUAGE_LABELS[old])
+            return
+        choice = language_choices().get(self.language_var.get(), old)
+        try:
+            self.session.set_language(model_directory(choice), choice)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.language_var.set(LANGUAGE_LABELS[old])
+            self.status.set(str(exc))
+            return
+        self.config['language'] = choice
+        self.save_settings()
 
     def save_floating_position(self, position):
         self.config['floating_position'] = list(position)

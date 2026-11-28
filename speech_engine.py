@@ -6,6 +6,7 @@ import threading
 import sys
 import wave
 from model_files import verify_model
+from language_packs import MODELS, verify_language_model
 
 RATE = 16000
 
@@ -51,9 +52,13 @@ def wav_segments(source, rate):
 
 
 class SpeechEngine:
-    def __init__(self, model_dir):
+    def __init__(self, model_dir, language=None):
         import sherpa_onnx
         model_dir = Path(model_dir)
+        if language in MODELS:
+            verify_language_model(language, model_dir)
+            self.recognizer = self.language_recognizer(sherpa_onnx.OfflineRecognizer, model_dir, MODELS[language])
+            return
         verify_model(model_dir)
         self.recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=str(model_dir / 'encoder.int8.onnx'),
@@ -65,6 +70,25 @@ class SpeechEngine:
             feature_dim=80,
             decoding_method='greedy_search',
             model_type='nemo_transducer',
+        )
+
+    @staticmethod
+    def language_recognizer(recognizer, directory, model):
+        options = {'tokens': str(directory / 'tokens.txt'), 'num_threads': 4}
+        if model.recognizer == 'moonshine':
+            return recognizer.from_moonshine_v2(
+                encoder=str(directory / 'encoder_model.ort'),
+                decoder=str(directory / 'decoder_model_merged.ort'),
+                **options,
+            )
+        if model.recognizer == 'ctc':
+            return recognizer.from_nemo_ctc(model=str(directory / 'model.int8.onnx'), **options)
+        return recognizer.from_transducer(
+            encoder=str(directory / 'encoder.int8.onnx'),
+            decoder=str(directory / 'decoder.int8.onnx'),
+            joiner=str(directory / 'joiner.int8.onnx'),
+            model_type='nemo_transducer',
+            **options,
         )
 
     def transcribe(self, samples, cancel=None, rate=RATE):

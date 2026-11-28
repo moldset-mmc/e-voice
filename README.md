@@ -20,6 +20,15 @@ For macOS, choose the installer that matches your processor. macOS may ask you t
 
 Use the packaged installer or portable build for your operating system. Each contains the model weights. [SHA-256 checksums](https://github.com/moldset-mmc/e-voice/releases/download/v1.1.5/SHA256SUMS.txt)
 
+### Homebrew on macOS
+
+The E Voice tap installs the matching GitHub Release package into your user Applications folder.
+
+```sh
+brew tap moldset-mmc/e-voice https://github.com/moldset-mmc/e-voice
+brew install --cask moldset-mmc/e-voice/e-voice
+```
+
 ## Quick start
 
 1. Install E Voice. On Windows, it opens in the system tray and adds a desktop shortcut. Double-click the shortcut to open settings. On macOS, the installer opens the app and adds a desktop shortcut. On Linux, launch E Voice from your application menu after installing the DEB, or run `./EVoice/EVoice` from the directory where you unpacked the portable archive.

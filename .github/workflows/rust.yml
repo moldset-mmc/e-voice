@@ -107,9 +107,17 @@ jobs:
           EVOICE_TEST_MODEL_DIR: ${{ github.workspace }}/models/gigaam-v3
           SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/.sherpa-cache
 
-      - name: Assemble portable ZIP (build.ps1 verifies manifest, imports, atomic ZIP)
+      - name: Assemble portable x64 ZIP from outside the checkout
         shell: pwsh
-        run: pwsh -NoProfile -File ./build.ps1 -ModelDir models/gigaam-v3
+        env:
+          # Deliberately conflicting defaults exercise the packaging target and CRT regression.
+          CARGO_BUILD_TARGET: i686-pc-windows-msvc
+          CARGO_ENCODED_RUSTFLAGS: -Ctarget-feature=-crt-static
+          SHERPA_ONNX_LIB_DIR: unused-native-library-override
+        run: |
+          $builder = Join-Path $env:GITHUB_WORKSPACE 'build.ps1'
+          Push-Location ..
+          try { & $builder -ModelDir models/gigaam-v3 } finally { Pop-Location }
 
       - name: Smoke tests on the UNPACKED ZIP
         shell: pwsh
@@ -117,23 +125,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false # negative tests inspect native exit codes
           $zip = 'dist/EVoice-portable.zip'
-          if (-not (Test-Path $zip)) { throw 'ZIP not produced' }
           $unpack = '.tmp/unpacked'
-          if (Test-Path $unpack) { Remove-Item $unpack -Recurse -Force }
-          New-Item -ItemType Directory -Path $unpack -Force | Out-Null
-          tar -xf $zip -C $unpack
-          if ($LASTEXITCODE -ne 0) { throw "unpack failed" }
+          $wav = 'tests/fixtures/russian-example.wav'
+          & ./tests/packaging/Test-PortableZip.ps1 -ZipPath $zip -WavPath $wav -ExtractTo $unpack
           $exe = Join-Path $unpack 'EVoice/evoice.exe'
           $model = Join-Path $unpack 'EVoice/models/gigaam-v3'
-          $wav = 'tests/fixtures/russian-example.wav'
-          if (-not (Test-Path $exe)) { throw 'exe missing in ZIP' }
-
-          # 1. Транскрибация контрольного WAV из распакованного комплекта.
-          $out = & $exe transcribe $wav $model 2>&1
-          if ($LASTEXITCODE -ne 0 -or ($out -join "`n") -notmatch 'лукоморья') {
-            throw "transcribe failed (exit $LASTEXITCODE): $out"
-          }
-          'transcribe OK'
 
           # 2. keyevents: ожидаемый вывод UTF-16 для «Я😀».
           $ke = & $exe keyevents 'Я😀'

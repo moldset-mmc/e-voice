@@ -2,7 +2,8 @@
 # Windows / pwsh. Relative paths are project-relative, including when invoked from elsewhere.
 # With no -OutputDir a CLEAN CI checkout produces dist/EVoice and dist/EVoice-portable.zip.
 # For local builds always use a fresh directory, e.g. -OutputDir .tmp/candidate-01.
-param([string]$ModelDir, [switch]$SkipZip, [string]$OutputDir)
+# Use -VersionedZip for a downloadable Windows x64 archive labeled from the built EXE.
+param([string]$ModelDir, [switch]$SkipZip, [string]$OutputDir, [switch]$VersionedZip)
 
 function Get-LocalPath([string]$Root, [string]$Path) {
     $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path, $Root))
@@ -74,11 +75,14 @@ function Build-CheckedBinary([string]$Project) {
     }
     if (-not (Test-Path -LiteralPath $vc -PathType Leaf)) { throw 'Install Visual Studio Build Tools (MSVC C++ / vcvars64.bat)' }
     $saved = @{}
-    foreach ($key in 'CARGO_HOME','SHERPA_ONNX_ARCHIVE_DIR','TMP','TEMP','EV_VCVARS','EV_CARGO','EV_EXE') { $saved[$key] = [Environment]::GetEnvironmentVariable($key) }
-    Push-Location -LiteralPath $Project  # cargo discovers the project .cargo/config.toml (+crt-static)
+    foreach ($key in 'CARGO_HOME','CARGO_ENCODED_RUSTFLAGS','SHERPA_ONNX_ARCHIVE_DIR','SHERPA_ONNX_LIB_DIR','TMP','TEMP','EV_VCVARS','EV_CARGO','EV_EXE') { $saved[$key] = [Environment]::GetEnvironmentVariable($key) }
+    Push-Location -LiteralPath $Project
     try {
         $env:CARGO_HOME = Join-Path $Project '.cargo-home'
+        # Pin the portable build flags. Cargo gives this variable precedence over RUSTFLAGS and config.
+        $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static'
         $env:SHERPA_ONNX_ARCHIVE_DIR = Join-Path $Project '.sherpa-cache'
+        $env:SHERPA_ONNX_LIB_DIR = $null # Use the pinned static archive instead of caller-supplied libraries.
         $env:TEMP = $env:TMP = Join-Path $Project '.tmp'
         [void][IO.Directory]::CreateDirectory($env:TMP)
         $archiveName = 'sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2'
@@ -97,9 +101,8 @@ function Build-CheckedBinary([string]$Project) {
         }
         $env:EV_VCVARS = $vc
         $env:EV_CARGO = (Get-Command cargo.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        # Use THIS build's reported binary, not an old target/release file left behind when
-        # Cargo is configured with e.g. CARGO_BUILD_TARGET=x86_64-pc-windows-msvc.
-        $artifact = @(& cmd.exe /d /c 'call "%EV_VCVARS%" >nul && "%EV_CARGO%" build --bin evoice --release --offline --locked --target-dir target --message-format=json-render-diagnostics' | ForEach-Object {
+        # Package the executable reported by this Cargo build.
+        $artifact = @(& cmd.exe /d /c 'call "%EV_VCVARS%" >nul && "%EV_CARGO%" build --bin evoice --release --offline --locked --target x86_64-pc-windows-msvc --target-dir target --message-format=json-render-diagnostics' | ForEach-Object {
             $msg = ConvertFrom-Json -InputObject $_
             if ($msg.reason -eq 'compiler-artifact' -and $msg.target.name -ceq 'evoice' -and $msg.target.kind -contains 'bin' -and $msg.executable) { $msg.executable }
         })
@@ -107,7 +110,8 @@ function Build-CheckedBinary([string]$Project) {
         if ($artifact.Count -ne 1) { throw 'Cargo did not report exactly one evoice executable' }
         $env:EV_EXE = Get-LocalPath $Project $artifact[0]
         if (-not (Test-InDirectory $env:EV_EXE (Join-Path $Project 'target')) -or [IO.Path]::GetFileName($env:EV_EXE) -ine 'evoice.exe') { throw 'Unexpected Cargo executable location' }
-        $imports = & cmd.exe /d /c 'call "%EV_VCVARS%" >nul && dumpbin /dependents "%EV_EXE%"' 2>&1
+        # /imports includes both ordinary and delay-loaded dependencies.
+        $imports = & cmd.exe /d /c 'call "%EV_VCVARS%" >nul && dumpbin /imports "%EV_EXE%"' 2>&1
         Assert-Imports $LASTEXITCODE $imports
         return $env:EV_EXE
     } finally {
@@ -144,7 +148,7 @@ function Write-PortableZip([string]$ZipPath, [string]$Stage, $Inputs) {
     } finally { $zip.Dispose() }
 }
 
-function Invoke-PortableBuild([string]$Project, [string]$ModelDir, [string]$OutputDir, [switch]$SkipZip) {
+function Invoke-PortableBuild([string]$Project, [string]$ModelDir, [string]$OutputDir, [switch]$SkipZip, [switch]$VersionedZip) {
     $ErrorActionPreference = 'Stop'
     $model = if ($ModelDir) { Get-LocalPath $Project $ModelDir } else { Get-LocalPath $Project 'models/gigaam-v3' }
     $dist = [IO.Path]::Combine($Project, 'dist')
@@ -165,6 +169,13 @@ function Invoke-PortableBuild([string]$Project, [string]$ModelDir, [string]$Outp
     $exe = Build-CheckedBinary $Project
     $bin = Get-Item -LiteralPath $exe -ErrorAction Stop
     if ($bin.PSIsContainer -or -not $bin.Length) { throw 'Missing or empty built executable' }
+    $zipName = 'EVoice-portable.zip'
+    if ($VersionedZip -and -not $SkipZip) {
+        $version = $bin.VersionInfo.ProductVersion
+        if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$' -or
+            $bin.VersionInfo.FileVersion -cne $version) { throw 'The EXE must report a consistent version' }
+        $zipName = "EVoice-$version-Windows-x64-portable.zip"
+    }
     $inputs['evoice.exe'] = @{ Path = $bin.FullName; Hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash; Bytes = $bin.Length }
 
     # Stage in a unique sibling. Final publication is ONE no-overwrite same-parent rename;
@@ -180,7 +191,7 @@ function Invoke-PortableBuild([string]$Project, [string]$ModelDir, [string]$Outp
             if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $inputs[$name].Hash) { throw "Staged file changed: $name" }
         }
         if (-not $SkipZip) {
-            $zipPath = Join-Path $scratch 'EVoice-portable.zip'
+            $zipPath = Join-Path $scratch $zipName
             Write-PortableZip $zipPath $stage $inputs
             Assert-PortableZip $zipPath $inputs
         }
@@ -193,5 +204,5 @@ function Invoke-PortableBuild([string]$Project, [string]$ModelDir, [string]$Outp
 
 # Dot-sourcing only loads the functions, for isolated file-only regression tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    Invoke-PortableBuild -Project $PSScriptRoot -ModelDir $ModelDir -OutputDir $OutputDir -SkipZip:$SkipZip
+    Invoke-PortableBuild -Project $PSScriptRoot -ModelDir $ModelDir -OutputDir $OutputDir -SkipZip:$SkipZip -VersionedZip:$VersionedZip
 }

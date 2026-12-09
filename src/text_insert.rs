@@ -1,16 +1,20 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::core::BSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{BOOL, E_NOINTERFACE, E_POINTER, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationValuePattern,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, IUIAutomationValuePattern, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId, UIA_E_NOTSUPPORTED,
+    UIA_E_TIMEOUT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    IsWindowEnabled, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    GetAsyncKeyState, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_LWIN,
+    VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -34,11 +38,14 @@ pub fn text_key_events(text: &str) -> Vec<(u16, u16, u32)> {
     events
 }
 
-// There is deliberately no SendInput fallback. A successful enqueue is not delivery.
+// Explicit clipboard paste is allowed only for the editable field verified at stop.
 const UNKNOWN: &str = "поле ввода не подтверждено";
 const CHANGED: &str = "поле или позиция ввода изменились";
 const UNVERIFIED: &str = "результат вставки не подтверждён; перед ручной вставкой проверьте поле";
 const MAX_UNITS: usize = 16 * 1024;
+const EDIT_VERIFY_TIME: Duration = Duration::from_millis(700);
+const UIA_VERIFY_TIME: Duration = Duration::from_millis(1200);
+const UIA_CAPTURE_TIME: Duration = Duration::from_secs(7);
 type Check<T> = Result<T, String>;
 
 fn require(ok: bool, reason: &str) -> Check<()> {
@@ -108,7 +115,17 @@ enum Backend {
     Edit(EditState),
     Browser(mpsc::Sender<Request>),
 }
-type Request = (String, Instant, mpsc::Sender<Check<()>>);
+#[derive(Clone, Copy)]
+pub(crate) struct PasteProof {
+    pub owner: HWND,
+    pub sequence: u32,
+}
+struct Request {
+    text: String,
+    clipboard: Option<PasteProof>,
+    deadline: Instant,
+    done: mpsc::Sender<Check<()>>,
+}
 
 // A single HWND may front different application pages. Support direct children of
 // simple classic windows only; a tab control, renderer or custom container anywhere
@@ -164,36 +181,129 @@ fn simple_native_host(f: Focus) -> bool {
 }
 
 pub fn capture_target() -> Check<FieldTarget> {
-    let f = focus()?;
-    let backend = if f.field != f.root && class(f.field).eq_ignore_ascii_case("Edit") {
-        Backend::Edit(read_edit(f)?)
-    } else if class(f.root).starts_with("Chrome_WidgetWin_")
-        && (f.field == f.root || class(f.field) == "Chrome_RenderWidgetHostHWND")
-    {
-        Backend::Browser(capture_browser(f)?)
+    capture(focus()?, false)?.ok_or_else(|| UNKNOWN.into())
+}
+
+pub(crate) struct PendingTarget(mpsc::Receiver<FieldTarget>);
+
+impl PendingTarget {
+    pub(crate) fn resolve(self) -> Option<FieldTarget> {
+        self.0.recv_timeout(UIA_CAPTURE_TIME).ok()
+    }
+}
+
+pub(crate) fn begin_dictation_target() -> Option<PendingTarget> {
+    begin_capture(focus().ok()?)
+}
+
+// Keep the Chromium accessibility provider active while the microphone records.
+// The stop shortcut takes its own snapshot of the current field and caret.
+pub(crate) fn warm_browser() -> Option<PendingTarget> {
+    let f = focus().ok()?;
+    if class(f.root).starts_with("Chrome_WidgetWin_") {
+        begin_capture(f)
     } else {
-        return Err(UNKNOWN.into());
+        None
+    }
+}
+
+fn begin_capture(f: Focus) -> Option<PendingTarget> {
+    let (ready, target) = mpsc::channel();
+    // A slow UI Automation provider must not delay stopping the microphone.
+    std::thread::Builder::new()
+        .name("capture-field".into())
+        .spawn(move || {
+            let settled = if class(f.root).starts_with("Chrome_WidgetWin_") {
+                wait_for_keys(f, Instant::now() + Duration::from_millis(1500))
+            } else {
+                Ok(())
+            };
+            if let Ok(Some(field)) = settled.and_then(|()| capture(f, true)) {
+                let _ = ready.send(field);
+            }
+        })
+        .ok()?;
+    Some(PendingTarget(target))
+}
+
+pub(crate) fn no_active_field() -> bool {
+    let root = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(root, Some(&mut pid)) };
+    if root.0 == 0 || pid == std::process::id() {
+        return true;
+    }
+    match focus() {
+        Ok(f) => matches!(capture(f, true), Ok(None)),
+        Err(_) => matches!(
+            class(root).as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd"
+        ),
+    }
+}
+
+fn capture(f: Focus, for_dictation: bool) -> Check<Option<FieldTarget>> {
+    require(focus()? == f, CHANGED)?;
+    let native_edit = f.field != f.root && class(f.field).eq_ignore_ascii_case("Edit");
+    let chromium = class(f.root).starts_with("Chrome_WidgetWin_");
+    let browser_window =
+        chromium && (f.field == f.root || class(f.field) == "Chrome_RenderWidgetHostHWND");
+    let backend = if native_edit && (!for_dictation || simple_native_host(f)) {
+        let style = unsafe { GetWindowLongW(f.field, GWL_STYLE) };
+        if style & (ES_PASSWORD | ES_READONLY) != 0 {
+            return Ok(None);
+        }
+        Backend::Edit(read_edit(f)?)
+    } else if browser_window || for_dictation {
+        let Some(sender) = capture_browser(f, for_dictation, chromium)? else {
+            return Ok(None);
+        };
+        Backend::Browser(sender)
+    } else {
+        return Ok(None);
     };
     require(focus()? == f, CHANGED)?;
-    Ok(FieldTarget { focus: f, backend })
+    Ok(Some(FieldTarget { focus: f, backend }))
 }
 
 pub fn insert_text_into(target: &FieldTarget, text: &str) -> Check<()> {
+    insert(target, text, None, false)
+}
+
+pub(crate) fn insert_dictation(
+    target: &FieldTarget,
+    text: &str,
+    clipboard: Option<PasteProof>,
+) -> Check<()> {
+    insert(target, text, clipboard, true)
+}
+
+fn insert(
+    target: &FieldTarget,
+    text: &str,
+    clipboard: Option<PasteProof>,
+    for_dictation: bool,
+) -> Check<()> {
     require(
         !text.is_empty()
-            && !text.contains('\0')
+            && !text.as_bytes().contains(&0)
             && text.encode_utf16().take(MAX_UNITS + 1).count() <= MAX_UNITS,
         UNKNOWN,
     )?;
     require(focus()? == target.focus, CHANGED)?;
     match &target.backend {
-        Backend::Edit(initial) => deliver_edit(target.focus, initial, text),
+        Backend::Edit(initial) => deliver_edit(target.focus, initial, text, for_dictation),
         Backend::Browser(tx) => {
             let (done, result) = mpsc::channel();
             let budget = Duration::from_secs(3);
-            tx.send((text.to_owned(), Instant::now() + budget, done))
-                .map_err(|_| CHANGED)?;
-            // Never retry: a provider may have accepted a write before a readback timeout.
+            tx.send(Request {
+                text: text.to_owned(),
+                clipboard,
+                deadline: Instant::now() + budget,
+                done,
+            })
+            .map_err(|_| CHANGED)?;
+            // A timeout after dispatch is ambiguous. Never paste a second time.
             result.recv_timeout(budget).map_err(|_| UNVERIFIED)?
         }
     }
@@ -290,13 +400,43 @@ fn plan_edit(initial: &EditState, current: &EditState, text: &str) -> Check<(Vec
     Ok((inserted, expected))
 }
 
-fn deliver_edit(f: Focus, initial: &EditState, text: &str) -> Check<()> {
+fn deliver_edit(f: Focus, initial: &EditState, text: &str, for_dictation: bool) -> Check<()> {
     let (units, expected) = plan_edit(initial, &read_edit(f)?, text)?;
     require(focus()? == f, CHANGED)?;
-    write_verified(
-        || message(f.field, EM_REPLACESEL, 1, units.as_ptr() as isize).map(|_| ()),
-        || Ok(read_edit(f)?.value == expected),
-    )
+    let write = || message(f.field, EM_REPLACESEL, 1, units.as_ptr() as isize).map(|_| ());
+    if for_dictation {
+        // A busy control can apply the message before it returns to the caller.
+        let _ = write();
+        return confirm_input(f, Instant::now() + EDIT_VERIFY_TIME, || {
+            Ok(read_edit(f).is_ok_and(|current| current.value == expected))
+        });
+    }
+    write_verified(write, || Ok(read_edit(f)?.value == expected))
+}
+
+fn confirm_input(
+    target: Focus,
+    deadline: Instant,
+    readback: impl Fn() -> Check<bool>,
+) -> Check<()> {
+    while Instant::now() < deadline && focus().ok() == Some(target) {
+        if readback()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(18));
+    }
+    Err(UNVERIFIED.into())
+}
+
+fn wait_for_keys(target: Focus, deadline: Instant) -> Check<()> {
+    while [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_V]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) < 0 })
+    {
+        require(Instant::now() < deadline && focus()? == target, CHANGED)?;
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    require(focus()? == target, CHANGED)
 }
 
 // Once dispatched, an error does not mean "definitely not inserted". Do not retry.
@@ -311,7 +451,11 @@ fn write_verified(
 // UIA interfaces stay on one dedicated MTA thread. In particular this holds the
 // *original* live element and its ValuePattern, never a newly looked-up destination.
 // Dropping the sender (cancel, empty transcript, shutdown) ends the worker without writing.
-fn capture_browser(f: Focus) -> Check<mpsc::Sender<Request>> {
+fn capture_browser(
+    f: Focus,
+    for_dictation: bool,
+    chromium: bool,
+) -> Check<Option<mpsc::Sender<Request>>> {
     let (ready, captured) = mpsc::channel();
     let (tx, rx) = mpsc::channel::<Request>();
     std::thread::Builder::new()
@@ -332,51 +476,109 @@ fn capture_browser(f: Focus) -> Check<mpsc::Sender<Request>> {
                 return;
             }
             let _apartment = Apartment;
-            let Ok(browser) = Browser::open(f) else {
+            let result = Browser::open(f, for_dictation, chromium);
+            let found = result.as_ref().map(Option::is_some).map_err(Clone::clone);
+            if ready.send(found).is_err() {
+                return;
+            }
+            let Ok(Some(browser)) = result else {
                 return;
             };
-            if ready.send(()).is_ok() {
-                if let Ok((text, deadline, done)) = rx.recv() {
-                    let _ = done.send(browser.deliver(f, &text, deadline));
-                }
+            if let Ok(request) = rx.recv() {
+                let status = if browser.paste_value.is_some() {
+                    browser.paste(f, &request)
+                } else {
+                    browser.deliver(f, &request.text, request.deadline)
+                };
+                let _ = request.done.send(status);
             }
         })
         .map_err(|_| UNKNOWN)?;
-    captured
-        .recv_timeout(Duration::from_millis(1000))
-        .map_err(|_| UNKNOWN)?;
-    Ok(tx)
+    let found = captured
+        .recv_timeout(UIA_CAPTURE_TIME)
+        .map_err(|_| UNKNOWN)??;
+    Ok(found.then_some(tx))
 }
 
 struct Browser {
     api: IUIAutomation2,
     field: IUIAutomationElement,
-    document: IUIAutomationElement,
+    document: Option<IUIAutomationElement>,
     value: IUIAutomationValuePattern,
+    paste_value: Option<BSTR>,
+    selection: Option<IUIAutomationTextRange>,
+    chromium: bool,
 }
 
 impl Browser {
-    fn open(f: Focus) -> Check<Self> {
+    fn open(f: Focus, for_dictation: bool, chromium: bool) -> Check<Option<Self>> {
         unsafe {
             let api: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
                 .map_err(|_| UNKNOWN)?;
-            api.SetConnectionTimeout(300).map_err(|_| UNKNOWN)?;
-            api.SetTransactionTimeout(300).map_err(|_| UNKNOWN)?;
-            let (field, document) = Self::locate(&api, f)?;
-            let value: IUIAutomationValuePattern = field
-                .GetCurrentPatternAs(UIA_ValuePatternId)
-                .map_err(|_| UNKNOWN)?;
+            api.SetConnectionTimeout(1000).map_err(|_| UNKNOWN)?;
+            api.SetTransactionTimeout(1100).map_err(|_| UNKNOWN)?;
+            let retry_until = Instant::now() + Duration::from_secs(4);
+            loop {
+                let result = Self::open_focused(&api, f, for_dictation, chromium);
+                if matches!(result, Ok(Some(_)))
+                    || !chromium
+                    || !for_dictation
+                    || Instant::now() >= retry_until
+                    || focus().ok() != Some(f)
+                {
+                    return result;
+                }
+                // Chromium can populate the accessibility tree after the first query.
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+    }
+
+    fn open_focused(
+        api: &IUIAutomation2,
+        f: Focus,
+        for_dictation: bool,
+        chromium: bool,
+    ) -> Check<Option<Self>> {
+        unsafe {
+            let Some((field, document)) = Self::locate(api, f, chromium, for_dictation)? else {
+                return Ok(None);
+            };
+            let value: IUIAutomationValuePattern =
+                match field.GetCurrentPatternAs(UIA_ValuePatternId) {
+                    Ok(value) => value,
+                    Err(error)
+                        if (matches!(error.code(), E_NOINTERFACE | E_POINTER)
+                            || error.code().0 as u32 == UIA_E_NOTSUPPORTED)
+                            && field.CurrentControlType().map_err(|_| UNKNOWN)?
+                                == UIA_DocumentControlTypeId =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(_) => return Err(UNKNOWN.into()),
+                };
+            if value.CurrentIsReadOnly().map_err(|_| UNKNOWN)?.as_bool() {
+                return Ok(None);
+            }
+            let initial = value.CurrentValue().map_err(|_| UNKNOWN)?;
             require(
-                !value.CurrentIsReadOnly().map_err(|_| UNKNOWN)?.as_bool()
-                    && value.CurrentValue().map_err(|_| UNKNOWN)?.is_empty(),
+                initial.len() <= MAX_UNITS && (for_dictation || initial.is_empty()),
                 UNKNOWN,
             )?;
-            Ok(Self {
-                api,
+            let selection = if for_dictation && !initial.is_empty() {
+                Some(Self::selection(&field)?)
+            } else {
+                None
+            };
+            Ok(Some(Self {
+                api: api.clone(),
                 field,
                 document,
                 value,
-            })
+                paste_value: for_dictation.then_some(initial),
+                selection,
+                chromium,
+            }))
         }
     }
 
@@ -386,25 +588,33 @@ impl Browser {
     fn locate(
         api: &IUIAutomation2,
         f: Focus,
-    ) -> Check<(IUIAutomationElement, IUIAutomationElement)> {
+        chromium: bool,
+        for_dictation: bool,
+    ) -> Check<Option<(IUIAutomationElement, Option<IUIAutomationElement>)>> {
         require(focus()? == f, CHANGED)?;
         unsafe {
             let root = api.ElementFromHandle(f.root).map_err(|_| UNKNOWN)?;
             let field = api.GetFocusedElement().map_err(|_| UNKNOWN)?;
+            let field_type = field.CurrentControlType().map_err(|_| UNKNOWN)?;
+            if (field_type != UIA_EditControlTypeId
+                && !(for_dictation && field_type == UIA_DocumentControlTypeId))
+                || !field.CurrentIsEnabled().map_err(|_| UNKNOWN)?.as_bool()
+                || field.CurrentIsOffscreen().map_err(|_| UNKNOWN)?.as_bool()
+                || field.CurrentIsPassword().map_err(|_| UNKNOWN)?.as_bool()
+            {
+                require(focus()? == f, CHANGED)?;
+                return Ok(None);
+            }
             require(
-                field.CurrentControlType().map_err(|_| UNKNOWN)? == UIA_EditControlTypeId
-                    && field
-                        .CurrentHasKeyboardFocus()
-                        .map_err(|_| UNKNOWN)?
-                        .as_bool()
-                    && field.CurrentIsEnabled().map_err(|_| UNKNOWN)?.as_bool()
-                    && !field.CurrentIsOffscreen().map_err(|_| UNKNOWN)?.as_bool()
-                    && !field.CurrentIsPassword().map_err(|_| UNKNOWN)?.as_bool(),
+                field
+                    .CurrentHasKeyboardFocus()
+                    .map_err(|_| UNKNOWN)?
+                    .as_bool(),
                 UNKNOWN,
             )?;
             let walker = api.ControlViewWalker().map_err(|_| UNKNOWN)?;
             let mut parent = field.clone();
-            let mut document = None;
+            let mut document = (field_type == UIA_DocumentControlTypeId).then(|| field.clone());
             for _ in 0..32 {
                 parent = walker.GetParentElement(&parent).map_err(|_| UNKNOWN)?;
                 if api
@@ -413,7 +623,8 @@ impl Browser {
                     .as_bool()
                 {
                     require(focus()? == f, CHANGED)?;
-                    return Ok((field, document.ok_or(UNKNOWN)?));
+                    require(!chromium || document.is_some(), UNKNOWN)?;
+                    return Ok(Some((field, document)));
                 }
                 if document.is_none()
                     && parent.CurrentControlType().map_err(|_| UNKNOWN)?
@@ -427,20 +638,109 @@ impl Browser {
     }
 
     fn still_here(&self, f: Focus) -> Check<()> {
-        let (field, doc) = Self::locate(&self.api, f)?;
+        let (field, document) =
+            Self::locate(&self.api, f, self.chromium, self.paste_value.is_some())?
+                .ok_or(CHANGED)?;
         unsafe {
             require(
                 self.api
                     .CompareElements(&field, &self.field)
                     .map_err(|_| CHANGED)?
-                    .as_bool()
-                    && self
-                        .api
-                        .CompareElements(&doc, &self.document)
+                    .as_bool(),
+                CHANGED,
+            )?;
+            match (&document, &self.document) {
+                (Some(current), Some(initial)) => require(
+                    self.api
+                        .CompareElements(current, initial)
                         .map_err(|_| CHANGED)?
                         .as_bool(),
+                    CHANGED,
+                ),
+                (None, None) => Ok(()),
+                _ => Err(CHANGED.into()),
+            }
+        }
+    }
+
+    fn selection(field: &IUIAutomationElement) -> Check<IUIAutomationTextRange> {
+        unsafe {
+            let pattern: IUIAutomationTextPattern = field
+                .GetCurrentPatternAs(UIA_TextPatternId)
+                .map_err(|_| UNKNOWN)?;
+            let ranges = pattern.GetSelection().map_err(|_| UNKNOWN)?;
+            require(ranges.Length().map_err(|_| UNKNOWN)? == 1, UNKNOWN)?;
+            ranges.GetElement(0).map_err(|_| UNKNOWN.into())
+        }
+    }
+
+    fn paste(&self, f: Focus, req: &Request) -> Check<()> {
+        let proof = req.clipboard.ok_or(UNKNOWN)?;
+        let initial = self.paste_value.as_ref().ok_or(UNKNOWN)?;
+        // The user may still be holding one of the stop-shortcut modifiers.
+        let give_up = (Instant::now() + Duration::from_millis(450)).min(req.deadline);
+        wait_for_keys(f, give_up)?;
+        self.still_here(f)?;
+        unsafe {
+            require(
+                !self
+                    .value
+                    .CurrentIsReadOnly()
+                    .map_err(|_| UNKNOWN)?
+                    .as_bool()
+                    && self.value.CurrentValue().map_err(|_| UNKNOWN)? == *initial,
                 CHANGED,
-            )
+            )?;
+            if let Some(selection) = &self.selection {
+                require(
+                    selection
+                        .Compare(&Self::selection(&self.field)?)
+                        .map_err(|_| CHANGED)?
+                        .as_bool(),
+                    CHANGED,
+                )?;
+            }
+            // Chromium can keep the same renderer HWND when the logical field changes.
+            let current = self.api.GetFocusedElement().map_err(|_| CHANGED)?;
+            require(
+                self.api
+                    .CompareElements(&current, &self.field)
+                    .map_err(|_| CHANGED)?
+                    .as_bool(),
+                CHANGED,
+            )?;
+            // Recheck the original window and our own clipboard immediately before queuing.
+            require(
+                crate::clipboard::is_current(proof, &req.text)
+                    && Instant::now() < req.deadline
+                    && focus()? == f,
+                CHANGED,
+            )?;
+            let keys = [
+                key(VK_CONTROL, false),
+                key(VK_V, false),
+                key(VK_V, true),
+                key(VK_CONTROL, true),
+            ];
+            require(
+                SendInput(&keys, std::mem::size_of::<INPUT>() as i32) == keys.len() as u32,
+                UNVERIFIED,
+            )?;
+            // Queueing alone cannot prove delivery, and an app can reject a paste.
+            let verify_until = (Instant::now() + UIA_VERIFY_TIME).min(req.deadline);
+            confirm_input(f, verify_until, || {
+                let after = match self.value.CurrentValue() {
+                    Ok(value) => value,
+                    // A slow provider can time out while the target is applying the paste.
+                    Err(error) if error.code().0 as u32 == UIA_E_TIMEOUT => return Ok(false),
+                    Err(_) => return Err(UNVERIFIED.into()),
+                };
+                if after != *initial && after.to_string().contains(req.text.trim_end()) {
+                    self.still_here(f).map_err(|_| UNVERIFIED)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            })
         }
     }
 
@@ -474,6 +774,23 @@ impl Browser {
                 },
             )
         }
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                ..Default::default()
+            },
+        },
     }
 }
 

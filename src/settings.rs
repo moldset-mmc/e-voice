@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::audio::InputDevice;
+
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
 
 const MOD_CTRL: u32 = 0x0002;
@@ -14,6 +16,9 @@ pub struct Settings {
     pub hotkey_vk: u16,
     pub hotkey_label: String,
     pub model_dir: Option<PathBuf>,
+    pub triple_click: bool,
+    pub auto_hide_microphone: bool,
+    pub microphone: InputDevice,
 }
 
 impl Default for Settings {
@@ -24,52 +29,78 @@ impl Default for Settings {
             hotkey_vk: vk,
             hotkey_label: label,
             model_dir: None,
+            triple_click: true,
+            auto_hide_microphone: true,
+            microphone: InputDevice::default(),
         }
     }
 }
 
 /// Читает настройки из файла рядом с exe; при отсутствии — значения по умолчанию.
 pub fn load() -> Settings {
+    std::fs::read_to_string(config_path())
+        .map(|content| parse_settings(&content))
+        .unwrap_or_default()
+}
+
+fn parse_settings(content: &str) -> Settings {
     let mut s = Settings::default();
-    if let Ok(content) = std::fs::read_to_string(config_path()) {
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                match k.trim() {
-                    "hotkey" => {
-                        if let Ok((mods, vk, label)) = parse_hotkey(v.trim()) {
-                            s.hotkey_modifiers = mods;
-                            s.hotkey_vk = vk;
-                            s.hotkey_label = label;
-                        }
-                    }
-                    "model_dir" => {
-                        let v = v.trim();
-                        s.model_dir = if v.is_empty() {
-                            None
-                        } else {
-                            Some(PathBuf::from(v))
-                        };
-                    }
-                    _ => {}
+    for (key, value) in content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+    {
+        let value = value.trim();
+        match key.trim() {
+            "hotkey" => {
+                if let Ok((mods, vk, label)) = parse_hotkey(value) {
+                    s.hotkey_modifiers = mods;
+                    s.hotkey_vk = vk;
+                    s.hotkey_label = label;
                 }
             }
+            "triple_click" => match value {
+                "true" => s.triple_click = true,
+                "false" => s.triple_click = false,
+                _ => {}
+            },
+            "auto_hide_microphone" => match value {
+                "true" => s.auto_hide_microphone = true,
+                "false" => s.auto_hide_microphone = false,
+                _ => {}
+            },
+            "microphone_id" => s.microphone.id = value.to_owned(),
+            "microphone_name" => s.microphone.name = value.to_owned(),
+            "model_dir" => s.model_dir = (!value.is_empty()).then(|| PathBuf::from(value)),
+            _ => {}
         }
     }
     s
 }
 
-pub fn save(s: &Settings) -> Result<(), String> {
+fn encode_settings(s: &Settings) -> String {
     let model = s
         .model_dir
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let content = format!("hotkey = {}\nmodel_dir = {}\n", s.hotkey_label, model);
-    std::fs::write(config_path(), content).map_err(|e| e.to_string())
+    format!(
+        "hotkey = {}\nmodel_dir = {}\ntriple_click = {}\nauto_hide_microphone = {}\nmicrophone_id = {}\nmicrophone_name = {}\n",
+        s.hotkey_label, model, s.triple_click, s.auto_hide_microphone, s.microphone.id, s.microphone.name
+    )
+}
+
+pub fn save(s: &Settings) -> Result<(), String> {
+    let content = encode_settings(s);
+    let path = config_path();
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result =
+        std::fs::write(&temporary, content).and_then(|()| std::fs::rename(&temporary, &path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 pub fn config_path() -> PathBuf {
@@ -270,5 +301,39 @@ mod tests {
         let (mods, vk, label) = parse_hotkey(&s.hotkey_label).expect("label");
         assert_eq!((s.hotkey_modifiers, s.hotkey_vk), (mods, vk));
         assert_eq!(label, s.hotkey_label);
+    }
+
+    #[test]
+    fn microphone_settings_roundtrip_and_default_for_old_configs() {
+        assert!(Settings::default().auto_hide_microphone);
+        let old = parse_settings("hotkey = F9\ntriple_click = false\n");
+        assert!(old.auto_hide_microphone);
+        assert!(parse_settings("auto_hide_microphone = typo").auto_hide_microphone);
+        assert_eq!(old.microphone, InputDevice::default());
+
+        let selected = Settings {
+            microphone: InputDevice {
+                id: "wasapi:{endpoint-id}".into(),
+                name: "Микрофон (USB = Audio)".into(),
+            },
+            auto_hide_microphone: false,
+            ..old
+        };
+        let restored = parse_settings(&encode_settings(&selected));
+        assert!(!restored.auto_hide_microphone);
+        assert_eq!(restored.microphone, selected.microphone);
+        assert!(!restored.triple_click);
+        assert_eq!(restored.hotkey_label, "F9");
+    }
+
+    #[test]
+    fn triple_click_defaults_to_enabled_for_old_and_new_configs() {
+        assert!(Settings::default().triple_click);
+        let old = parse_settings("hotkey = Ctrl+F9\nmodel_dir = custom\n");
+        assert!(old.triple_click);
+        assert_eq!(old.hotkey_label, "Ctrl+F9");
+        assert_eq!(old.model_dir, Some(PathBuf::from("custom")));
+        assert!(parse_settings("triple_click = typo").triple_click);
+        assert!(!parse_settings("triple_click = false").triple_click);
     }
 }

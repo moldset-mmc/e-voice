@@ -42,4 +42,12 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
+#[allow(dead_code)]
+#[path = "../../src/clipboard.rs"]
+mod clipboard;
+
+mod text_insert {
+    pub(crate) use super::PasteProof;
+}
+
 include!("../../src/text_insert.rs");

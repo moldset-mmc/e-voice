@@ -4,6 +4,43 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InputDevice {
+    pub id: String,
+    pub name: String,
+}
+
+fn input_name(device: &cpal::Device) -> String {
+    device
+        .description()
+        .map(|description| {
+            description
+                .extended()
+                .first()
+                .map(String::as_str)
+                .unwrap_or(description.name())
+                .replace(['\r', '\n'], " ")
+        })
+        .unwrap_or_else(|_| "Микрофон без имени".into())
+}
+
+pub fn input_devices() -> Result<Vec<InputDevice>, String> {
+    let host = cpal::default_host();
+    let mut devices: Vec<_> = host
+        .input_devices()
+        .map_err(|error| error.to_string())?
+        .filter_map(|device| {
+            let id = device.id().ok()?;
+            Some(InputDevice {
+                id: id.to_string(),
+                name: input_name(&device),
+            })
+        })
+        .collect();
+    devices.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    Ok(devices)
+}
+
 /// Печатает список доступных устройств ввода (диагностика, без захвата звука).
 pub fn list_input_devices() {
     let host = cpal::default_host();
@@ -11,11 +48,11 @@ pub fn list_input_devices() {
         Ok(devices) => {
             let mut idx = 0;
             for device in devices {
-                let name = device.name().unwrap_or_else(|_| "<без имени>".to_string());
+                let name = input_name(&device);
                 let cfg = match device.default_input_config() {
                     Ok(c) => format!(
                         "{} Гц, {} кан., {:?}",
-                        c.sample_rate().0,
+                        c.sample_rate(),
                         c.channels(),
                         c.sample_format()
                     ),
@@ -32,7 +69,7 @@ pub fn list_input_devices() {
     }
 }
 
-/// Захват аудио с устройства ввода по умолчанию, сведённый к моно f32.
+/// Захват аудио с выбранного входа, сведённый к моно f32.
 pub struct Recorder {
     pub rate: u32,
     stream: Option<Stream>,
@@ -42,15 +79,31 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start() -> Result<Self, String> {
+    pub fn start(input: &InputDevice) -> Result<Self, String> {
         let host = cpal::default_host();
-        let device = host
-            .default_input_device()
-            .ok_or_else(|| "нет устройства ввода (микрофона)".to_string())?;
+        let device = if input.id.is_empty() {
+            host.default_input_device()
+                .ok_or_else(|| "Системный микрофон недоступен.".to_string())?
+        } else {
+            input
+                .id
+                .parse::<cpal::DeviceId>()
+                .ok()
+                .and_then(|id| host.device_by_id(&id))
+                .filter(|device| device.supports_input())
+                .ok_or_else(|| {
+                    let name = if input.name.is_empty() {
+                        "Выбранный микрофон"
+                    } else {
+                        &input.name
+                    };
+                    format!("{name} недоступен. Подключите его или выберите другой в настройках.")
+                })?
+        };
         let config = device.default_input_config().map_err(|e| e.to_string())?;
 
         let sample_format = config.sample_format();
-        let rate = config.sample_rate().0;
+        let rate = config.sample_rate();
         let channels = config.channels();
         let stream_config: StreamConfig = config.into();
 
@@ -114,11 +167,20 @@ fn build_stream(
         SampleFormat::U16 => {
             build_stream_typed::<u16>(device, config, channels, samples, failed, error)
         }
+        SampleFormat::I24 => {
+            build_stream_typed::<cpal::I24>(device, config, channels, samples, failed, error)
+        }
         SampleFormat::I32 => {
             build_stream_typed::<i32>(device, config, channels, samples, failed, error)
         }
         SampleFormat::U32 => {
             build_stream_typed::<u32>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::I64 => {
+            build_stream_typed::<i64>(device, config, channels, samples, failed, error)
+        }
+        SampleFormat::U64 => {
+            build_stream_typed::<u64>(device, config, channels, samples, failed, error)
         }
         SampleFormat::I8 => {
             build_stream_typed::<i8>(device, config, channels, samples, failed, error)
@@ -162,7 +224,7 @@ where
                         guard.extend(data.iter().map(|s| s.to_sample::<f32>()));
                     } else {
                         // Сведение интерливированных каналов к моно.
-                        for frame in data.chunks(ch) {
+                        for frame in data.chunks_exact(ch) {
                             let sum: f32 = frame.iter().map(|s| s.to_sample::<f32>()).sum();
                             guard.push(sum / ch as f32);
                         }

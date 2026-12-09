@@ -1,288 +1,342 @@
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{
-    GlobalFree, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, GetStockObject, ScreenToClient, SetBkMode, SetTextColor, SetWindowRgn, HDC,
-    NULL_BRUSH, TRANSPARENT,
+    DrawTextW, GetDC, GetTextMetricsW, ReleaseDC, ScreenToClient, SelectObject, DT_CALCRECT,
+    DT_NOPREFIX, TEXTMETRICW,
 };
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+use windows::Win32::UI::Controls::{ShowScrollBar, DRAWITEMSTRUCT, EM_GETLINECOUNT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetDlgItem, GetSystemMetrics, GetWindowTextLengthW,
-    GetWindowTextW, LoadCursorW, MessageBoxW, RegisterClassW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, BN_CLICKED, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, HMENU, HTCAPTION, IDC_ARROW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
-    SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CYSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_NCHITTEST, WNDCLASSW,
-    WS_CHILD, WS_HSCROLL, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetDlgItem, GetWindowTextLengthW,
+    GetWindowTextW, IsDialogMessageW, IsWindowVisible, LoadCursorW, RegisterClassW, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, BN_CLICKED, HTCAPTION,
+    IDC_ARROW, MSG, SB_VERT, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
-use crate::glass;
+use crate::ui_theme::{self, Button, Control, Dpi, Font, Tone};
 
-const WIN_W: i32 = 560;
-const WIN_H: i32 = 360;
-const CORNER_RADIUS: i32 = 16;
-const DRAG_STRIP: i32 = 12;
-const TEXT_COLOR: u32 = 0x00_2F_26_17; // тёмный #17262F
-
+const ID_TEXT: i32 = 300;
 const ID_COPY: i32 = 301;
 const ID_CLOSE: i32 = 302;
+const ID_HEADING: i32 = 303;
+const ID_STATUS: i32 = 304;
+const TOP: i32 = 54;
+static POPUP: OnceLock<HWND> = OnceLock::new();
 
-static POPUP_HWND: OnceLock<HWND> = OnceLock::new();
-static EDIT_HWND: OnceLock<HWND> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct Layout {
+    width: i32,
+    text_height: i32,
+    can_copy: bool,
+    scroll: bool,
+}
 
-/// Показывает стеклянное окно с распознанным текстом.
+thread_local! {
+    static LAYOUT: Cell<Option<Layout>> = const { Cell::new(None) };
+}
+
 pub fn show(text: &str) {
-    display(text, "Последний результат", true);
+    display(text, "Последний текст", true);
 }
 
-pub fn show_for_copy(text: &str) {
-    display(
-        text,
-        "Проверьте поле перед ручной вставкой. Фразу можно скопировать.",
-        true,
-    );
+pub fn show_fallback(text: &str, in_clipboard: bool) {
+    let heading = if in_clipboard {
+        "Текст скопирован"
+    } else {
+        "Скопируйте фразу"
+    };
+    display(text, heading, true);
 }
 
-pub fn show_notice(message: &str) {
-    display(message, "Сообщение EVoice", false);
+pub fn show_notice(text: &str) {
+    display(text, "E Voice", false);
 }
 
 fn display(text: &str, heading: &str, can_copy: bool) {
-    let hwnd = ensure_popup();
-    if hwnd.0 == 0 {
-        return;
-    }
     unsafe {
-        set_text(GetDlgItem(hwnd, ID_HEADING), heading);
-        let _ = ShowWindow(
-            GetDlgItem(hwnd, ID_COPY),
-            if can_copy { SW_SHOW } else { SW_HIDE },
-        );
-        if let Some(edit) = EDIT_HWND.get() {
-            set_text(*edit, text);
-        }
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            (sw - WIN_W) / 2,
-            (sh - WIN_H) / 2,
-            0,
-            0,
-            SET_WINDOW_POS_FLAGS(SWP_NOSIZE.0 | SWP_NOZORDER.0),
-        );
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-    }
-}
-
-fn ensure_popup() -> HWND {
-    if let Some(hwnd) = POPUP_HWND.get() {
-        return *hwnd;
-    }
-    unsafe {
-        let hinstance = HINSTANCE(GetModuleHandleW(None).expect("hmodule").0);
-        let class = w!("EVoicePopup");
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(popup_wnd_proc),
-            hInstance: hinstance,
-            hIcon: crate::branding::window_icon(hinstance),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: class,
-            ..Default::default() // NULL-фон — стекло показывает акрил
+        let Some(hwnd) = window() else {
+            return;
         };
-        RegisterClassW(&wc);
-
-        let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class,
-            w!("EVoice — результат"),
-            WS_POPUP,
-            0,
-            0,
-            WIN_W,
-            WIN_H,
-            None,
-            None,
-            hinstance,
-            None,
-        );
-        if hwnd.0 == 0 {
-            return hwnd;
-        }
-
-        // Скруглённые углы + акрил; при неудаче акрила — мягкая полупрозрачность.
-        let rgn = CreateRoundRectRgn(
-            0,
-            0,
-            WIN_W + 1,
-            WIN_H + 1,
-            2 * CORNER_RADIUS,
-            2 * CORNER_RADIUS,
-        );
-        let _ = SetWindowRgn(hwnd, rgn, true);
-        if !glass::apply_acrylic(hwnd) {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        // Move a hidden window to the correct monitor before measuring its DPI.
+        if !IsWindowVisible(hwnd).as_bool() {
+            let _ = SetWindowPos(
                 hwnd,
-                COLORREF(0),
-                232,
-                windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
+                None,
+                cursor.x,
+                cursor.y,
+                1,
+                1,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             );
         }
-
-        create_child(
-            hinstance,
-            hwnd,
-            w!("STATIC"),
-            PCWSTR::null(),
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
-            12,
-            13,
-            WIN_W - 24,
-            24,
-            ID_HEADING,
-        );
-        let edit = create_child(
-            hinstance,
-            hwnd,
-            w!("EDIT"),
-            PCWSTR::null(),
-            edit_style(),
-            12,
-            42,
-            WIN_W - 24,
-            WIN_H - 100,
-            ID_EDIT,
-        );
-        create_child(
-            hinstance,
-            hwnd,
-            w!("BUTTON"),
-            w!("Копировать"),
-            button_style(),
-            WIN_W - 220,
-            WIN_H - 44,
-            100,
-            28,
-            ID_COPY,
-        );
-        create_child(
-            hinstance,
-            hwnd,
-            w!("BUTTON"),
-            w!("Закрыть"),
-            button_style(),
-            WIN_W - 112,
-            WIN_H - 44,
-            100,
-            28,
-            ID_CLOSE,
-        );
-
-        let _ = POPUP_HWND.set(hwnd);
-        let _ = EDIT_HWND.set(edit);
-        hwnd
+        let work = ui_theme::work_area(cursor);
+        let layout = measure(hwnd, text, work, can_copy);
+        let dpi = Dpi::for_window(hwnd);
+        let (width, height) = (dpi.px(layout.width), dpi.px(height(layout)));
+        let centered = POINT {
+            x: (work.left + work.right - width) / 2,
+            y: (work.top + work.bottom - height) / 2,
+        };
+        position(hwnd, centered, layout);
+        set_text(GetDlgItem(hwnd, ID_HEADING), heading);
+        set_text(GetDlgItem(hwnd, ID_STATUS), "");
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
     }
 }
 
-const ID_EDIT: i32 = 300;
-const ID_HEADING: i32 = 303;
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn create_child(
-    hinstance: HINSTANCE,
-    parent: HWND,
-    class: PCWSTR,
-    text: PCWSTR,
-    style: WINDOW_STYLE,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    id: i32,
-) -> HWND {
-    CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
+unsafe fn window() -> Option<HWND> {
+    if let Some(&existing) = POPUP.get() {
+        return Some(existing);
+    }
+    let instance = crate::branding::instance().ok()?;
+    let class = w!("EVoicePopup");
+    RegisterClassW(&WNDCLASSW {
+        lpfnWndProc: Some(window_proc),
+        hInstance: instance,
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        hIcon: crate::branding::window_icon(instance),
+        lpszClassName: class,
+        ..Default::default()
+    });
+    let hwnd = CreateWindowExW(
+        WINDOW_EX_STYLE(WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0),
         class,
-        text,
-        style,
-        x,
-        y,
-        w,
-        h,
-        parent,
-        HMENU(id as isize),
-        hinstance,
+        w!("E Voice — Результат"),
+        WS_POPUP | WS_CLIPCHILDREN,
+        0,
+        0,
+        1,
+        1,
         None,
+        None,
+        instance,
+        None,
+    );
+    if hwnd.0 == 0 {
+        return None;
+    }
+    ui_theme::style_panel(hwnd, 242);
+    let _ = POPUP.set(hwnd);
+    Some(hwnd)
+}
+
+unsafe fn measure(hwnd: HWND, text: &str, work: RECT, can_copy: bool) -> Layout {
+    let dpi = Dpi::for_window(hwnd);
+    let available_width = dpi.dips(work.right - work.left).saturating_sub(24).max(220);
+    let max_width = available_width.min(520);
+    let min_width = max_width.min(310);
+    let dc = GetDC(hwnd);
+    let previous = SelectObject(dc, ui_theme::font(dpi, Font::Body));
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut bounds = RECT {
+        left: 0,
+        top: 0,
+        right: dpi.px(max_width - 50),
+        bottom: 0,
+    };
+    let _ = DrawTextW(dc, &mut wide, &mut bounds, DT_CALCRECT | DT_NOPREFIX);
+    let width = (dpi.dips(bounds.right) + 72).clamp(min_width, max_width);
+    let mut metrics = TEXTMETRICW::default();
+    let _ = GetTextMetricsW(dc, &mut metrics);
+    let _ = SelectObject(dc, previous);
+    let _ = ReleaseDC(hwnd, dc);
+
+    let limit = (dpi.dips(work.bottom - work.top) / 2).clamp(70, 330);
+    let preview = place_preview(hwnd, width, limit);
+    let _ = ShowScrollBar(preview, SB_VERT, false);
+    set_text(preview, text);
+    // The native edit control wraps using its own margins and word-break rules.
+    let lines = SendMessageW(preview, EM_GETLINECOUNT, WPARAM(0), LPARAM(0))
+        .0
+        .max(1) as i32;
+    let line_height = metrics.tmHeight.max(dpi.px(17));
+    let requested = (dpi.dips(lines * line_height) + 20).max(38);
+    Layout {
+        width,
+        text_height: requested.min(limit),
+        can_copy,
+        scroll: requested > limit,
+    }
+}
+
+fn height(layout: Layout) -> i32 {
+    TOP + layout.text_height + 59
+}
+
+unsafe fn place_preview(hwnd: HWND, width: i32, height: i32) -> HWND {
+    ui_theme::place_control(
+        hwnd,
+        ID_TEXT,
+        [23, TOP + 8, width - 46, height - 12],
+        w!(""),
+        Control::ScrollingPreview,
+        GetDlgItem(hwnd, ID_TEXT),
     )
 }
 
-fn edit_style() -> WINDOW_STYLE {
-    WINDOW_STYLE(
-        WS_CHILD.0
-            | WS_VISIBLE.0
-            | WS_VSCROLL.0
-            | WS_HSCROLL.0
-            | WS_TABSTOP.0
-            | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL) as u32,
-    )
+unsafe fn position(hwnd: HWND, at: POINT, layout: Layout) {
+    LAYOUT.set(Some(layout));
+    let dpi = Dpi::for_window(hwnd);
+    let (width, height) = (dpi.px(layout.width), dpi.px(height(layout)));
+    let at = ui_theme::fit(at, width, height, ui_theme::work_area(at));
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        at.x,
+        at.y,
+        width,
+        height,
+        SWP_NOACTIVATE | SWP_NOZORDER,
+    );
+    ui_theme::reshape(hwnd, width, height);
+    let preview = place_preview(hwnd, layout.width, layout.text_height);
+    let _ = ShowScrollBar(preview, SB_VERT, layout.scroll);
+    let footer = TOP + layout.text_height + 12;
+    for (id, rect, label, kind) in [
+        (
+            ID_HEADING,
+            [20, 15, layout.width - 40, 29],
+            w!(""),
+            Control::Label(Font::Title),
+        ),
+        (
+            ID_STATUS,
+            [20, footer + 7, layout.width - 227, 26],
+            w!(""),
+            Control::Label(Font::Hint),
+        ),
+        (
+            ID_COPY,
+            [layout.width - 199, footer, 94, 31],
+            w!("Копировать"),
+            Control::Button,
+        ),
+        (
+            ID_CLOSE,
+            [layout.width - 101, footer, 81, 31],
+            w!("Закрыть"),
+            Control::Button,
+        ),
+    ] {
+        let child = ui_theme::place_control(hwnd, id, rect, label, kind, GetDlgItem(hwnd, id));
+        if id == ID_COPY {
+            let _ = ShowWindow(child, if layout.can_copy { SW_SHOW } else { SW_HIDE });
+        }
+    }
 }
 
-fn button_style() -> WINDOW_STYLE {
-    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_PUSHBUTTON as u32)
+pub unsafe fn handle_message(msg: &MSG) -> bool {
+    let Some(&hwnd) = POPUP.get() else {
+        return false;
+    };
+    if !IsWindowVisible(hwnd).as_bool() || !ui_theme::contains(hwnd, msg.hwnd) {
+        return false;
+    }
+    if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_ESCAPE.0 {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        return true;
+    }
+    IsDialogMessageW(hwnd, msg).as_bool()
 }
 
-unsafe extern "system" fn popup_wnd_proc(
+unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            if let Some(l) = LAYOUT.get() {
+                ui_theme::paint_panel(hwnd, &[[18, TOP, l.width - 36, l.text_height]], None, None);
+            } else {
+                ui_theme::paint_panel(hwnd, &[], None, None);
+            }
+            LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            ui_theme::draw_button(
+                item,
+                if item.CtlID as i32 == ID_COPY {
+                    Button::Primary
+                } else {
+                    Button::Secondary
+                },
+                false,
+            );
+            LRESULT(1)
+        }
+        WM_CTLCOLOREDIT => ui_theme::edit_color(wparam),
+        WM_CTLCOLORSTATIC => {
+            let child = HWND(lparam.0);
+            if child == GetDlgItem(hwnd, ID_TEXT) {
+                ui_theme::edit_color(wparam)
+            } else {
+                ui_theme::label_color(
+                    wparam,
+                    if child == GetDlgItem(hwnd, ID_STATUS) {
+                        Tone::Muted
+                    } else {
+                        Tone::Body
+                    },
+                )
+            }
+        }
+        WM_DPICHANGED if IsWindowVisible(hwnd).as_bool() => {
+            if let Some(l) = LAYOUT.get() {
+                let suggested = *(lparam.0 as *const RECT);
+                let at = POINT {
+                    x: suggested.left,
+                    y: suggested.top,
+                };
+                let text = read_text(GetDlgItem(hwnd, ID_TEXT));
+                position(
+                    hwnd,
+                    at,
+                    measure(hwnd, &text, ui_theme::work_area(at), l.can_copy),
+                );
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
-            let x = (lparam.0 as u16) as i16 as i32;
-            let y = ((lparam.0 as u32 >> 16) as u16) as i16 as i32;
-            let mut pt = windows::Win32::Foundation::POINT { x, y };
-            let _ = ScreenToClient(hwnd, &mut pt);
-            if pt.y < DRAG_STRIP {
+            let mut point = POINT {
+                x: lparam.0 as i16 as i32,
+                y: (lparam.0 >> 16) as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut point);
+            if (0..Dpi::for_window(hwnd).px(TOP)).contains(&point.y) {
                 LRESULT(HTCAPTION as isize)
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
-        WM_CTLCOLOREDIT => {
-            let hdc = HDC(wparam.0 as isize);
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            let _ = SetTextColor(hdc, COLORREF(TEXT_COLOR));
-            let brush = GetStockObject(NULL_BRUSH);
-            LRESULT(brush.0)
-        }
-        WM_COMMAND => {
-            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            let id = (wparam.0 & 0xFFFF) as i32;
-            if code == BN_CLICKED {
-                match id {
-                    ID_COPY => {
-                        if let Some(edit) = EDIT_HWND.get() {
-                            let text = read_edit(*edit);
-                            if !text.is_empty() {
-                                copy_to_clipboard(hwnd, &text);
-                            }
-                        }
-                    }
-                    ID_CLOSE => {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                    }
-                    _ => {}
+        WM_COMMAND if ((wparam.0 >> 16) & 0xffff) as u32 == BN_CLICKED => {
+            match (wparam.0 & 0xffff) as i32 {
+                ID_COPY => {
+                    let text = read_text(GetDlgItem(hwnd, ID_TEXT));
+                    let status = if crate::clipboard::copy(hwnd, &text).is_ok() {
+                        "Скопировано"
+                    } else {
+                        "Буфер занят"
+                    };
+                    set_text(GetDlgItem(hwnd, ID_STATUS), status);
                 }
+                ID_CLOSE => {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -294,67 +348,14 @@ unsafe extern "system" fn popup_wnd_proc(
     }
 }
 
-unsafe fn read_edit(hwnd: HWND) -> String {
-    let len = GetWindowTextLengthW(hwnd);
-    if len <= 0 {
-        return String::new();
-    }
-    let mut buf = vec![0u16; (len + 1) as usize];
-    let n = GetWindowTextW(hwnd, &mut buf);
-    String::from_utf16_lossy(&buf[..n as usize])
+unsafe fn read_text(hwnd: HWND) -> String {
+    let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+    let mut text = vec![0; len + 1];
+    let n = GetWindowTextW(hwnd, &mut text).max(0) as usize;
+    String::from_utf16_lossy(&text[..n])
 }
 
 unsafe fn set_text(hwnd: HWND, text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
-}
-
-unsafe fn copy_to_clipboard(owner: HWND, text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let bytes = wide.len() * std::mem::size_of::<u16>();
-    let Ok(hglobal) = GlobalAlloc(GHND, bytes) else {
-        show_status(owner, "Не удалось выделить память для копирования.", true);
-        return;
-    };
-    let ptr = GlobalLock(hglobal);
-    if ptr.is_null() {
-        let _ = GlobalFree(hglobal);
-        show_status(owner, "Не удалось скопировать текст.", true);
-        return;
-    }
-    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, bytes);
-    let _ = GlobalUnlock(hglobal);
-
-    if OpenClipboard(owner).is_err() {
-        let _ = GlobalFree(hglobal);
-        show_status(
-            owner,
-            "Буфер обмена занят другой программой. Повторите копирование.",
-            true,
-        );
-        return;
-    }
-    if EmptyClipboard().is_err() {
-        let _ = CloseClipboard();
-        let _ = GlobalFree(hglobal);
-        show_status(owner, "Не удалось подготовить буфер обмена.", true);
-        return;
-    }
-    if SetClipboardData(13, HANDLE(hglobal.0 as isize)).is_err() {
-        let _ = GlobalFree(hglobal);
-        let _ = CloseClipboard();
-        show_status(owner, "Не удалось записать текст в буфер обмена.", true);
-        return;
-    }
-    let _ = CloseClipboard();
-}
-
-unsafe fn show_status(owner: HWND, text: &str, error: bool) {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let flags = if error {
-        MESSAGEBOX_STYLE(MB_OK.0 | MB_ICONERROR.0)
-    } else {
-        MESSAGEBOX_STYLE(MB_OK.0)
-    };
-    let _ = MessageBoxW(owner, PCWSTR(wide.as_ptr()), w!("EVoice"), flags);
+    let utf16: Vec<_> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = SetWindowTextW(hwnd, PCWSTR(utf16.as_ptr()));
 }

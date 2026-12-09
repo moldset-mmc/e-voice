@@ -7,6 +7,7 @@ public static class EVoiceVmProbe {
     static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] static extern UIntPtr GetClassLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref ThreadInfo info);
@@ -53,8 +54,12 @@ public static class EVoiceVmProbe {
     public static bool HasClassIcon(IntPtr hwnd) { return GetClassLongPtr(hwnd, -14) != UIntPtr.Zero; }
     public static bool PopupMenuOpen(IntPtr owner) {
         uint pid, thread = GetWindowThreadProcessId(owner, out pid);
+        if (thread == 0) return false;
+        IntPtr menu = Window("EVoiceMenu", pid);
+        const uint GetOwner = 4;
+        if (IsWindowVisible(menu) && GetWindow(menu, GetOwner) == owner) return true;
         var i = new ThreadInfo(); i.size = (uint)Marshal.SizeOf(typeof(ThreadInfo));
-        return thread != 0 && GetGUIThreadInfo(thread, ref i) && (i.flags & 0x10) != 0 && i.menuOwner == owner;
+        return GetGUIThreadInfo(thread, ref i) && (i.flags & 0x10) != 0 && i.menuOwner == owner;
     }
     public static bool TrayRect(IntPtr owner) {
         var i = new TrayId(); i.size = (uint)Marshal.SizeOf(typeof(TrayId)); i.hwnd = owner; i.id = 1;

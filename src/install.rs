@@ -1,12 +1,12 @@
-use std::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{c_void, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use windows::core::{w, Interface, GUID, PCWSTR};
+use windows::core::{w, Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, IShellLinkW, SHChangeNotify,
@@ -17,14 +17,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxIndirectW, MB_OK, MB_USERICON, MSGBOXPARAMSW,
 };
 
+use crate::autostart::Registration;
+
 /// Устанавливает программу и создаёт ярлыки в системных папках текущего пользователя.
 pub fn install(source_exe: &Path, model_dir: &Path) -> Result<(), String> {
-    let target_dir = known_folder(&FOLDERID_LocalAppData, "локальные данные")?.join("EVoice");
+    let target_dir = installed_folder()?;
     let desktop = known_folder(&FOLDERID_Desktop, "рабочий стол")?;
     let programs = known_folder(&FOLDERID_Programs, "меню «Пуск»")?;
-    install_into(source_exe, model_dir, &target_dir, &desktop, &programs)?;
+    let startup = Registration::current_user()?;
+    install_into(
+        source_exe,
+        model_dir,
+        &target_dir,
+        &desktop,
+        &programs,
+        &startup,
+    )?;
     greet();
     Ok(())
+}
+
+pub(crate) fn installed_folder() -> Result<PathBuf, String> {
+    Ok(known_folder(&FOLDERID_LocalAppData, "локальные данные")?.join("EVoice"))
 }
 
 fn install_into(
@@ -33,6 +47,7 @@ fn install_into(
     target_dir: &Path,
     desktop: &Path,
     programs: &Path,
+    startup: &Registration,
 ) -> Result<(), String> {
     // Проверяем ПОЛНЫЙ комплект модели до установки — без модели программа бесполезна.
     if let Err(e) = crate::config::check_model_files(model_dir) {
@@ -69,15 +84,16 @@ fn install_into(
         }
     }
 
-    let _com = ComApartment::enter()?;
     for folder in [desktop, programs] {
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("Не удалось открыть папку {}: {error}", folder.display()))?;
         let link = folder.join("EVoice.lnk");
-        create_shortcut(&target_exe, target_dir, &link)
+        create_shortcut(&target_exe, target_dir, &link, None)
             .map_err(|error| format!("Не удалось сохранить ярлык {}: {error}", link.display()))?;
     }
-    Ok(())
+    startup
+        .sync(&target_exe, true)
+        .map_err(|error| format!("E Voice установлен. Не удалось настроить автозапуск. {error}"))
 }
 
 struct ComApartment(bool);
@@ -109,7 +125,13 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Result<(), String> {
+pub(crate) fn create_shortcut(
+    target_exe: &Path,
+    work_dir: &Path,
+    lnk_path: &Path,
+    argument: Option<&str>,
+) -> Result<(), String> {
+    let _com = ComApartment::enter()?;
     let exe = to_wide(target_exe);
     let work = to_wide(work_dir);
     let lnk = to_wide(lnk_path);
@@ -125,6 +147,10 @@ fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Resul
             .map_err(|e| e.to_string())?;
         link.SetWorkingDirectory(PCWSTR(work.as_ptr()))
             .map_err(|e| e.to_string())?;
+        if let Some(argument) = argument {
+            link.SetArguments(&HSTRING::from(argument))
+                .map_err(|e| e.to_string())?;
+        }
         link.SetDescription(w!("EVoice — голосовой ввод"))
             .map_err(|e| e.to_string())?;
         link.SetIconLocation(PCWSTR(exe.as_ptr()), crate::branding::SHORTCUT_ICON_INDEX)
@@ -141,6 +167,34 @@ fn create_shortcut(target_exe: &Path, work_dir: &Path, lnk_path: &Path) -> Resul
         );
     }
     Ok(())
+}
+
+pub(crate) fn shortcut_target(lnk_path: &Path, argument: &str) -> Result<Option<PathBuf>, String> {
+    let _com = ComApartment::enter()?;
+    let mut path = vec![0; 32768];
+    let mut arguments = [0; 64];
+    unsafe {
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        let persist: IPersistFile = link.cast().map_err(|e| e.to_string())?;
+        persist
+            .Load(PCWSTR(to_wide(lnk_path).as_ptr()), STGM_READ)
+            .map_err(|e| e.to_string())?;
+        link.GetArguments(&mut arguments)
+            .map_err(|e| e.to_string())?;
+        if !arguments
+            .iter()
+            .copied()
+            .take_while(|ch| *ch != 0)
+            .eq(argument.encode_utf16())
+        {
+            return Ok(None);
+        }
+        link.GetPath(&mut path, std::ptr::null_mut(), 0)
+            .map_err(|e| e.to_string())?;
+    }
+    let target = path.split(|ch| *ch == 0).next().unwrap_or_default();
+    Ok((!target.is_empty()).then(|| PathBuf::from(OsString::from_wide(target))))
 }
 
 fn to_wide(path: &Path) -> Vec<u16> {
@@ -165,7 +219,7 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn known_folder(id: &GUID, description: &str) -> Result<PathBuf, String> {
+pub(crate) fn known_folder(id: &GUID, description: &str) -> Result<PathBuf, String> {
     let path = unsafe {
         let raw = SHGetKnownFolderPath(id, KF_FLAG_CREATE, None)
             .map_err(|error| format!("Не найдена системная папка «{description}»: {error}"))?;
@@ -236,6 +290,8 @@ mod tests {
         let installed = temp.join("Installed");
         let desktop = temp.join("Redirected Desktop");
         let programs = temp.join("Programs");
+        let startup_folder = temp.join("Startup");
+        let startup = Registration::in_folders(&startup_folder, &installed);
         std::fs::create_dir_all(&model).unwrap();
         let exe = package.join("evoice.exe");
         std::fs::write(&exe, b"test program").unwrap();
@@ -248,8 +304,16 @@ mod tests {
         ] {
             std::fs::write(model.join(name), b"model fixture").unwrap();
         }
-        install_into(&exe, &model, &installed, &desktop, &programs).unwrap();
+        install_into(&exe, &model, &installed, &desktop, &programs, &startup).unwrap();
         let installed_exe = installed.join("evoice.exe");
+        let logon_link = startup_folder.join("EVoice.lnk");
+        assert!(same_file(
+            &shortcut_target(&logon_link, crate::autostart::LOGON_ARG)
+                .unwrap()
+                .unwrap(),
+            &installed_exe
+        ));
+        startup.set_enabled(false).unwrap();
         let desktop_link = desktop.join("EVoice.lnk");
         std::fs::remove_file(&desktop_link).unwrap();
         install_into(
@@ -258,8 +322,11 @@ mod tests {
             &installed,
             &desktop,
             &programs,
+            &startup,
         )
         .unwrap();
+        assert!(!startup.enabled().unwrap());
+        assert!(!logon_link.exists());
 
         {
             let _com = ComApartment::enter().unwrap();

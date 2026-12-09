@@ -1,4 +1,5 @@
 # Цель: единственный нативный exe без VC++ Redistributable.
+# Настройка для обычных вызовов Cargo. Для ZIP build.ps1 задаёт те же флаги явно.
 # Статическая линковка CRT убирает VCRUNTIME140.dll и api-ms-win-crt-* из импортов.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

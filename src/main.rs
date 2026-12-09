@@ -1,17 +1,21 @@
 mod audio;
+mod autostart;
 mod branding;
+mod clipboard;
 mod config;
+mod control_menu;
 mod dictation;
 mod engine;
 mod float;
-mod glass;
 mod gui;
 mod install;
+mod mouse_gesture;
 mod popup;
 mod segmentation;
 mod settings;
 mod settings_dialog;
 mod text_insert;
+mod ui_theme;
 mod wav;
 
 use std::env;
@@ -22,18 +26,20 @@ use windows::Win32::System::Console::FreeConsole;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
-        // Двойной щелчок по exe: запускаем GUI, прячем консольное окно.
+    let at_logon = args.get(1).is_some_and(|arg| arg == autostart::LOGON_ARG);
+    if args.len() < 2 || at_logon {
+        // Обычный запуск и запуск при входе открывают один и тот же интерфейс.
         unsafe {
             let _ = FreeConsole();
         }
-        if let Err(e) = gui::run(None) {
+        if let Err(e) = gui::run(None, at_logon) {
             gui::show_error_box(&e);
             std::process::exit(1);
         }
         return;
     }
     match args[1].as_str() {
+        "-V" | "--version" => println!("EVoice {}", env!("CARGO_PKG_VERSION")),
         "transcribe" => cmd_transcribe(&args),
         "dict" => cmd_dict(&args),
         "devices" => audio::list_input_devices(),
@@ -50,6 +56,7 @@ fn main() {
 
 fn usage() {
     eprintln!("использование:");
+    eprintln!("  evoice --version");
     eprintln!("  evoice transcribe <wav-файл> <каталог-модели>");
     eprintln!("  evoice dict <каталог-модели> [--seconds N]");
     eprintln!("  evoice devices");
@@ -110,7 +117,7 @@ fn cmd_dict(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let mut recorder = match audio::Recorder::start() {
+    let mut recorder = match audio::Recorder::start(&settings::load().microphone) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("не удалось запустить захват микрофона: {e}");
@@ -154,7 +161,7 @@ fn cmd_keyevents(args: &[String]) {
 
 fn cmd_gui(args: &[String]) {
     let cli_model = args.get(2).map(PathBuf::from);
-    if let Err(e) = gui::run(cli_model.as_deref()) {
+    if let Err(e) = gui::run(cli_model.as_deref(), false) {
         eprintln!("ошибка GUI: {e}");
         std::process::exit(1);
     }

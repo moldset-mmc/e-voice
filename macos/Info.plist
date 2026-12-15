@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>EVoice</string>
+    <key>CFBundleIdentifier</key><string>online.evectum.evoice.rust</string>
+    <key>CFBundleDisplayName</key><string>E-Voice</string>
+    <key>CFBundleName</key><string>E-Voice</string>
+    <key>CFBundleIconFile</key><string>EVoice.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>2.0.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.4</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>E-Voice uses the microphone for dictation you start. Speech is recognized on your Mac.</string>
+</dict>
+</plist>

@@ -1,28 +1,19 @@
-//! Rust front end for offline phrase recognition. The same WAV and 20s cut
-//! implementation is compiled into both desktop platforms.
+//! Offline recognition, with the shared desktop 20-second segmentation.
 #[path = "../../../src/segmentation.rs"]
 mod segmentation;
-#[path = "../../../src/wav.rs"]
 mod wav;
 
 const RATE: usize = 16_000;
+const MAX_SAMPLES: usize = RATE * 3600;
 const FRAME: usize = RATE / 50;
 const PAUSE: usize = 30; // 600 ms, evaluated in frames
 const LANGS: [&str; 22] = [
-    "auto", "ru", "en", "de", "es", "fr", "it", "nl", "pl", "pt", "ro", "az", "ba", "be", "hy",
-    "ka", "ky", "kk", "tg", "tk", "tt", "uz",
+    "auto", "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az",
+    "tg", "de", "it", "nl", "pl", "pt", "tt",
 ];
 
 fn load(path: &std::path::Path) -> Result<Vec<f32>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() || !(44..=256 * 1024 * 1024).contains(&meta.len()) {
-        return Err("Invalid WAV file size".into());
-    }
-    let (audio, rate) = wav::read_wav_mono(path)?;
-    if rate as usize != RATE || audio.is_empty() || audio.len() > RATE * 3600 {
-        return Err("Use a non-empty 16 kHz PCM16 WAV (up to one hour)".into());
-    }
-    Ok(audio)
+    wav::read_wav_mono(path).map(|(audio, _)| audio)
 }
 
 fn phrases(samples: &[f32], automatic: bool) -> Vec<&[f32]> {
@@ -74,8 +65,16 @@ fn decode(
     if !LANGS.contains(&lang) {
         return Err("Unsupported language".into());
     }
+    if samples.is_empty() || samples.len() > MAX_SAMPLES {
+        return Err("Expected nonempty audio up to one hour".into());
+    }
     let mut text = String::new();
     for part in phrases(samples, lang == "auto") {
+        // A manual language keeps pauses. Long pauses can fill an entire
+        // segment and otherwise produce spurious text, especially in Spanish.
+        if !part.iter().any(|s| s.abs() >= 0.001) {
+            continue;
+        }
         let phrase = recognize(part, lang)?;
         for word in phrase.split_whitespace() {
             if !text.is_empty() {
@@ -133,6 +132,59 @@ mod tests {
         assert!(phrases(&silent, true).is_empty());
         silent[RATE / 2] = 0.7;
         assert!(phrases(&silent, true).is_empty());
+    }
+    #[test]
+    fn all_languages_skip_digital_silence_and_clicks() {
+        let mut samples = vec![0.; RATE];
+        for peak in [0, 33, 64, 128, 256, 512, 2048, 8192, 32767] {
+            samples[RATE / 2] = peak as f32 / 32768.;
+            for lang in LANGS {
+                assert_eq!(
+                    decode(&samples, lang, |_, _| panic!("inference: {lang}/{peak}")).unwrap(),
+                    ""
+                );
+            }
+        }
+    }
+    #[test]
+    fn manual_span_skips_wholly_silent_segments_without_losing_speech() {
+        let samples = [vec![0.1; RATE], vec![0.; RATE * 50], vec![0.1; RATE]].concat();
+        assert_eq!(
+            decode(&samples, "es", |part, _| {
+                assert!(part.iter().any(|s| s.abs() > 0.01));
+                Ok("voz".into())
+            })
+            .unwrap(),
+            "voz voz"
+        );
+    }
+    #[test]
+    fn detector_keeps_quiet_microphone_at_the_peak_boundary() {
+        for (level, expected) in [(32, ""), (33, "quiet")] {
+            let samples = vec![level as f32 / 32768.; RATE];
+            assert_eq!(
+                decode(&samples, "auto", |_, _| Ok("quiet".into())).unwrap(),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn language_codes_match_engine_slots() {
+        let engine = include_str!("../../engine/engine.cpp");
+        let slots = engine
+            .split_once("*languages[] = {")
+            .unwrap()
+            .1
+            .split_once("};")
+            .unwrap()
+            .0;
+        let names = slots
+            .split(',')
+            .map(|s| s.trim().trim_matches('"'))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(std::collections::BTreeSet::from(LANGS).len(), 22);
+        assert_eq!(names.as_slice(), LANGS.as_slice());
     }
     #[test]
     fn keep_soft_speaker_after_loud_one() {

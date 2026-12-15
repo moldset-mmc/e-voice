@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import unicodedata
 import wave
@@ -41,6 +42,7 @@ SAMPLES = {
               'cd54f261220f49afbb4c128633a737eca4a22f6c0a8233d3cc891478d06676e6')
 }
 MIXES = ['ro-en-ru', 'ru-en-ro']
+LANGUAGES = 'ru en kk ky uz be fr es ba ka hy ro tk az tg de it nl pl pt tt'.split()
 
 
 def fetch(path, digest, prefix=False):
@@ -115,6 +117,72 @@ def errors(ref, hyp):
     return prev[-1]
 
 
+def controls(executable, directory, english):
+    """Exercise the real --transcribe entrypoint, including its exit codes."""
+    results = []
+
+    def check(sample, wav, language, expected):
+        run = subprocess.run([str(executable), '--transcribe', str(wav), language],
+                             capture_output=True, encoding='utf-8', timeout=180)
+        ok = run.returncode == expected
+        if expected == 0:
+            # The empty channel must not cause even a partial loss of words.
+            ok = ok and len(run.stdout.splitlines()) == 1 and bool(english) and words(run.stdout) == english
+        else:
+            ok = ok and not run.stdout
+        results.append(dict(sample=sample, language=language, passed=ok,
+                            expected_exit=expected, exit_code=run.returncode,
+                            wav_sha256=hashlib.sha256(wav.read_bytes()).hexdigest() if wav.is_file() else None))
+        print(f"{'PASS' if ok else 'FAIL'} {sample}/{language}: exit {run.returncode}", flush=True)
+
+    for code in LANGUAGES:
+        check('silence', directory / 'silence.wav', code, 3)
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        wav = Path(temp) / 'стерео sample.wav'
+
+        def write(data, channels=1, rate=16000, width=2):
+            with wave.open(str(wav), 'wb') as out:
+                out.setparams((channels, width, rate, 0, 'NONE', 'not compressed'))
+                out.writeframes(data)
+
+        check('missing', wav, 'auto', 1)
+        for peak in (33, 64, 128, 256, 512, 2048, 8192):
+            samples = bytearray(32000)
+            struct.pack_into('<h', samples, 16000, peak)
+            write(samples)
+            for code in ('es', 'auto'):
+                check(f'impulse-{peak}', wav, code, 3)
+
+        wav.write_bytes(b'not audio' * 8)
+        check('non-wav', wav, 'auto', 1)
+        source = directory / 'en.wav'
+        wav.write_bytes(source.read_bytes()[:-2])
+        check('truncated', wav, 'auto', 1)
+        for label, opts in (('rate', dict(rate=8000)), ('pcm24', dict(width=3)),
+                            ('channels', dict(channels=3))):
+            write(bytes(960), **opts)
+            check(label, wav, 'auto', 1)
+        write(bytes(960))
+        damaged = bytearray(wav.read_bytes())
+        struct.pack_into('<I', damaged, 40, 0xffffffff)
+        wav.write_bytes(damaged)
+        check('malformed-data-length', wav, 'auto', 1)
+
+        # The pinned English sample peaks at 113/32768. Right-only at
+        # original gain is quiet enough that naive averaging loses speech.
+        with wave.open(str(source), 'rb') as stream:
+            mono = stream.readframes(stream.getnframes())
+        for name, left, right, code, expected in [
+                ('right-only-x1', 0, 1, 'auto', 0), ('right-only-x2', 0, 2, 'auto', 0),
+                ('phase-cancellation', 1, -1, 'es', 3)]:
+            stereo = bytearray(2 * len(mono))
+            for i, (value,) in enumerate(struct.iter_unpack('<h', mono)):
+                struct.pack_into('<hh', stereo, i * 4, left * value, right * value)
+            write(stereo, channels=2)
+            check(name, wav, code, expected)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare', action='store_true', help='only generate input WAV files')
@@ -132,12 +200,15 @@ def main():
     if opts.prepare:
         return
     results = []
+    english = []
     for name, target in refs.items():
         wav = directory / (name + '.wav')
         for language in (['auto'] if name in MIXES or name == 'silence' else [name, 'auto']):
             command = [str(opts.executable.resolve()), '--transcribe', str(wav), language]
             run = subprocess.run(command, stdout=subprocess.PIPE, encoding='utf-8', timeout=180)
             ref, hyp = words(target), words(run.stdout)
+            if name == 'en' and language == 'auto':
+                english = hyp
             count = errors(ref, hyp)
             # Each mixed recording has at least 15 words in its shortest segment.
             # A completely dropped language or swapped order always fails.
@@ -154,14 +225,17 @@ def main():
                   f"{count} word edits / {len(ref)}, lines {lines}, exit {run.returncode}", flush=True)
             if not passed:
                 print(f'expected: {target!r}\nobserved: {run.stdout[:500]!r}')
+    additional = controls(opts.executable.resolve(), directory, english)
     report.write_text(json.dumps({
         'source': f'https://huggingface.co/datasets/google/fleurs/tree/{REV}',
         'credit': 'Google FLEURS, Conneau et al., CC BY 4.0, converted to PCM16 and combined',
         'license': 'https://creativecommons.org/licenses/by/4.0/',
         'recordings': {k: v[0] for k, v in SAMPLES.items()},
         'checks': results,
+        'additional_checks': additional,
     }, indent=2) + '\n', encoding='utf-8')
-    if len(results) != 9 or not all(row['passed'] for row in results):
+    if (len(results) != 9 or len(additional) != 45 or len(set(LANGUAGES)) != 21
+            or not all(row['passed'] for row in results + additional)):
         sys.exit('Packaged transcription check failed')
 
 

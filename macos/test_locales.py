@@ -12,6 +12,7 @@ KEYS = set("""
 ready recording working permission start stop cancel settings quit interface speech shortcut
 automaticPaste pasteHelp micError audioError engineError empty copied pasteSent
 clipboardError shortcutError openAccess openMicrophone onDevice done auto limit
+autoHide close copy dictation disableTriple enableTriple lastText launchAtLogin loginError loginSettings microphone reset save showMic systemDefault systemUI tripleClick tripleHelp version
 """.split())
 
 
@@ -50,6 +51,9 @@ class LocaleTests(unittest.TestCase):
                     self.assertTrue(value and value == value.strip(), key)
                     self.assertNotIn("\ufffd", value)
                     self.assertNotEqual(value, key)
+                self.assertIn("macOS", row["systemUI"])
+                self.assertIn("10", row["autoHide"])
+                self.assertNotIn("Windows", str(row))
                 self.assertIn("5", row["limit"])
                 self.assertIn("E-Voice", row["quit"])
                 if code != "en":

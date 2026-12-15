@@ -1,0 +1,46 @@
+name: E-Voice Linux UI21 RC2 verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [preview/evoice-ui21-desktop-rc2]
+    paths: ['linux/**', '.github/workflows/linux-ui21.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcairo2 libgtk-3-0t64 libxtst6 libxcb-xinput0 pulseaudio-utils xvfb xauth
+          rustup toolchain install 1.88.0 --profile minimal --component rustfmt
+      - name: Check both package formats
+        working-directory: linux
+        env:
+          EV_GUI_TEST: '1'
+          RUSTUP_TOOLCHAIN: '1.88.0'
+        run: |
+          cargo fmt --all -- --check
+          bash ci/package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-${{ matrix.runner }}
+          path: linux/qa/
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Linux-UI21-${{ matrix.runner }}
+          path: linux/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

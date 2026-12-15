@@ -1,7 +1,7 @@
-name: E-Voice Rust 2.0 · macOS UI21
+name: E-Voice Rust 2.0 · macOS UI21 RC2
 'on':
   push:
-    branches: [macos-rust-ui21]
+    branches: [preview/evoice-ui21-desktop-rc2]
     paths: ['macos/**', '.github/workflows/macos-rust-ui21.yml']
 
 permissions:
@@ -54,12 +54,12 @@ jobs:
         with:
           name: Checks-${{ matrix.arch }}-${{ github.run_attempt }}
           path: evidence/
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
       - name: Save tested Mac app as a single ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: dist/E-Voice-Rust-2.0.0-UI21-${{ matrix.arch }}.zip
+          path: dist/E-Voice-Rust-2.0.0-rc2-UI21-${{ matrix.arch }}.zip
           archive: false
-          retention-days: 30
+          retention-days: 3
           if-no-files-found: error

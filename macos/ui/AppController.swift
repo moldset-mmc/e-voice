@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import AVFoundation
 import ApplicationServices
+import ServiceManagement
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
@@ -11,32 +12,26 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var message = "ready"
     @Published private(set) var clock = "0:00"
     @Published private(set) var shortcutAvailable = true
+    @Published private(set) var shortcutConflict = false
     @Published private(set) var trusted = false
     @Published private(set) var hitLimit = false
-    @Published var uiLanguage = L10n.language {
-        didSet {
-            L10n.language = uiLanguage
-            refresh()
-        }
-    }
-    @Published var speechLanguage: String = {
-        let saved = UserDefaults.standard.string(forKey: "EVoice.speechLanguage") ?? "auto"
-        return L10n.languages.contains(saved) ? saved : "auto"
-    }() {
-        didSet { UserDefaults.standard.set(speechLanguage, forKey: "EVoice.speechLanguage") }
-    }
-    @Published var paste = UserDefaults.standard.bool(forKey: "EVoice.paste") {
-        didSet {
-            UserDefaults.standard.set(paste, forKey: "EVoice.paste")
-            if !paste { destination = nil }
-            refreshTrust()
-        }
-    }
+    @Published private(set) var lastText = ""
+    @Published private(set) var devices: [Capture.Input] = []
+    @Published private(set) var loginProblem = false
+    @Published var wantsLogin = false
+    @Published var draft = DesktopPreferences()
+    private var saved = DesktopPreferences()
+    private var loginRegistered = false
+    private var utterance = UUID()
+    private var speechLanguage = "auto"
 
     private let mode: LaunchMode
     private var status: NSStatusItem?
     private var settings: NSWindow?
+    private var lastPanel: NSPanel?
+    private var floating: FloatingMic?
     private var shortcut: DictationShortcut?
+    private var deviceObservers: [NSObjectProtocol] = []
     private var capture: Capture?
     private var destination: PasteDestination?
     private var timer: Timer?
@@ -51,14 +46,35 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     var toggleText: String { L10n.text(phase == .recording ? "stop" : "start") }
     var canToggle: Bool { phase == .idle || phase == .recording }
     var hasError: Bool { ["audioError", "micError", "engineError", "clipboardError", "empty"].contains(message) }
+    var missingDevice: Bool {
+        !draft.deviceID.isEmpty && !devices.contains { $0.id == draft.deviceID }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         switch mode {
         case .normal:
-            shortcut = DictationShortcut { [weak self] in self?.toggle() }
+            saved = .load()
+            draft = saved
+            // Preserve fresh-install defaults after the welcome flag changes.
+            UserDefaults.standard.set(saved.shortcut.rawValue, forKey: "EVoice.shortcut")
+            shortcut = makeShortcut(saved.shortcut)
             shortcutAvailable = shortcut != nil
             status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            for event in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+                let observer = NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) {
+                    [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self, self.settings?.isVisible == true else { return }
+                        self.devices = Capture.devices()
+                    }
+                }
+                deviceObservers.append(observer)
+            }
+            floating = FloatingMic(toggle: { [weak self] in self?.toggle() },
+                                   menu: { [weak self] in self?.makeMenu() ?? NSMenu() },
+                                   quit: { [weak self] in self?.quit() })
             refresh()
+            floating?.show()
             if !UserDefaults.standard.bool(forKey: "EVoice.welcomeShown") || !shortcutAvailable {
                 showSettings()
                 UserDefaults.standard.set(true, forKey: "EVoice.welcomeShown")
@@ -68,7 +84,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             let menu = makeMenu()
             let window = makeWindow()
             settings = window
-            guard menu.items.count >= 5, L10n.validate(), (try? Capture.selfTest()) == true
+            guard menu.items.count >= 9, L10n.validate(), (try? Capture.selfTest()) == true
             else { fail("Menu, localization or PCM validation failed") }
             if image != nil { window.orderFrontRegardless() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -82,8 +98,10 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     guard let data = bitmap.representation(using: .png, properties: [:])
                     else { fail("Unable to encode preview") }
-                    do { try data.write(to: image, options: .atomic) }
-                    catch { fail("Unable to write preview") }
+                    do {
+                        try data.write(to: image, options: .atomic)
+                        try FloatingMic.previewPNG(to: image.deletingLastPathComponent().appendingPathComponent("mic.png"))
+                    } catch { fail("Unable to write previews") }
                 }
                 print("SMOKE_OK locales=\(L10n.languages.count) menu=\(menu.items.count) pcm16=16000")
                 exit(0)
@@ -92,7 +110,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if case .normal = mode { refreshTrust() }
+        guard case .normal = mode, settings?.isVisible == true else { return }
+        refreshInputs()
+        refreshLogin(reset: false)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -101,58 +121,129 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        utterance = UUID()
         timer?.invalidate()
-        if phase == .recording { capture?.stop() }
+        if phase == .recording { capture?.cancel() }
         capture?.removeFiles()
+        for observer in deviceObservers { NotificationCenter.default.removeObserver(observer) }
+        deviceObservers.removeAll()
+        floating?.shutdown()
         shortcut = nil
+    }
+
+    private func makeShortcut(_ choice: ShortcutChoice) -> DictationShortcut? {
+        DictationShortcut(choice, sharing: shortcut) { [weak self] in self?.toggle() }
     }
 
     private func makeWindow() -> NSWindow {
         let content = NSHostingView(rootView: SettingsView(model: self))
-        let size = content.fittingSize
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: content.fittingSize),
                               styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "E-Voice · " + L10n.text("settings")
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .aqua)
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         window.contentView = content
         window.center()
         return window
     }
 
+    private func refreshInputs() {
+        trusted = AXIsProcessTrusted()
+        devices = Capture.devices()
+    }
+
+    private func refreshLogin(reset: Bool) {
+        let current = SMAppService.mainApp.status
+        let edited = wantsLogin != loginRegistered
+        loginRegistered = current == .enabled || current == .requiresApproval
+        loginProblem = current == .requiresApproval
+        if reset || !edited { wantsLogin = loginRegistered }
+    }
+
+    func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
+
     @objc func showSettings() {
-        refreshTrust()
+        guard case .normal = mode else { return }
+        let reset = settings?.isVisible != true
+        if reset {
+            draft = saved
+            shortcutConflict = false
+        }
+        refreshInputs()
+        refreshLogin(reset: reset)
         if settings == nil { settings = makeWindow() }
         NSApp.activate(ignoringOtherApps: true)
+        settings?.deminiaturize(nil)
         settings?.makeKeyAndOrderFront(nil)
     }
 
     func closeSettings() { settings?.close() }
-    @objc private func quit() { NSApp.terminate(nil) }
 
-    private func refreshTrust() {
-        trusted = paste && AXIsProcessTrusted()
-        resizeSettings()
+    func chooseShortcut(_ choice: ShortcutChoice) {
+        draft.shortcut = choice
+        shortcutConflict = false
     }
 
-    private func resizeSettings() {
-        guard let window = settings else { return }
-        DispatchQueue.main.async {
-            guard let content = window.contentView else { return }
-            let desired = content.fittingSize
-            if abs(content.bounds.height - desired.height) > 1 {
-                window.setContentSize(desired)
+    func saveSettings() {
+        guard case .normal = mode, phase == .idle, !missingDevice else { return }
+        // Retain the active shortcut until the new one is known to be usable.
+        var candidate = shortcut
+        if draft.shortcut != saved.shortcut || shortcut == nil {
+            candidate = makeShortcut(draft.shortcut)
+            if candidate == nil && draft.shortcut != saved.shortcut {
+                shortcutConflict = true
+                return
             }
         }
+        if wantsLogin != loginRegistered {
+            do {
+                if wantsLogin { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+                refreshLogin(reset: false)
+                guard wantsLogin == loginRegistered else {
+                    loginProblem = true
+                    return
+                }
+            } catch {
+                loginProblem = true
+                return
+            }
+        }
+        shortcut = candidate
+        shortcutAvailable = candidate != nil
+        shortcutConflict = false
+        saved = draft
+        saved.persist()
+        refresh()
+        if !saved.autoHide { showMic() }
+        if !loginProblem && shortcutAvailable { closeSettings() }
+    }
+
+    @objc func showMic() { floating?.show() }
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func switchTriple() {
+        saved.tripleClick.toggle()
+        draft.tripleClick = saved.tripleClick
+        saved.persist()
+        refresh()
+    }
+
+    @objc private func switchHide() {
+        saved.autoHide.toggle()
+        draft.autoHide = saved.autoHide
+        saved.persist()
+        refresh()
+        if !saved.autoHide { showMic() }
     }
 
     @objc func openPrivacy() {
         let pane = message == "micError" ? "Microphone" : "Accessibility"
-        if pane == "Accessibility", paste, !AXIsProcessTrusted() {
-            // Ask only after a direct click. This also registers the bundle
-            // in the macOS list where the user can grant or revoke access.
+        if pane == "Accessibility", draft.paste, !AXIsProcessTrusted() {
             let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
         }
@@ -178,19 +269,24 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         button.isEnabled = canToggle
         if shortcutAvailable {
             button.keyEquivalent = " "
-            button.keyEquivalentModifierMask = [.control, .shift]
+            button.keyEquivalentModifierMask = saved.shortcut.modifiers
         }
         if phase == .recording { _ = item(L10n.text("cancel"), #selector(cancel), key: ".") }
         if message == "micError" { _ = item(L10n.text("openMicrophone"), #selector(openPrivacy)) }
+        _ = item(L10n.text("showMic"), #selector(showMic))
+        item(L10n.text("tripleClick"), #selector(switchTriple)).state = saved.tripleClick ? .on : .off
+        item(L10n.text("autoHide"), #selector(switchHide)).state = saved.autoHide ? .on : .off
         menu.addItem(.separator())
+        item(L10n.text("lastText"), #selector(showLastText)).isEnabled = !lastText.isEmpty
         _ = item(L10n.text("settings") + "…", #selector(showSettings), key: ",")
         _ = item(L10n.text("quit"), #selector(quit), key: "q")
         return menu
     }
 
     private func refresh() {
-        if let window = settings { window.title = "E-Voice · " + L10n.text("settings") }
-        resizeSettings()
+        settings?.title = "E-Voice · " + L10n.text("settings")
+        lastPanel?.title = L10n.text("lastText")
+        floating?.update(phase: phase, tripleClick: saved.tripleClick, autoHide: saved.autoHide)
         guard let status, let button = status.button else { return }
         let glyph: String
         switch phase {
@@ -215,38 +311,54 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         refresh()
     }
 
-    @objc func toggle() {
-        guard canToggle else { return }
+    @objc func toggle() { toggleRecording(using: saved) }
+    func tryInput() { toggleRecording(using: draft) }
+
+    private func toggleRecording(using selection: DesktopPreferences) {
+        guard case .normal = mode, canToggle else { return }
         if phase == .recording {
             finish()
             return
         }
         hitLimit = false
-        destination = paste ? PasteDestination() : nil
+        utterance = UUID()
+        lastPanel?.orderOut(nil)
+        destination = saved.paste ? PasteDestination() : nil
+        speechLanguage = selection.speechLanguage
         transition(.requesting, "permission")
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: begin()
+        case .authorized: begin(deviceID: selection.deviceID)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
                 DispatchQueue.main.async {
-                    if allowed { self?.begin() } else { self?.problem("micError") }
+                    if allowed { self?.begin(deviceID: selection.deviceID) } else { self?.problem("micError") }
                 }
             }
         default: problem("micError")
         }
     }
 
-    private func begin() {
-        do {
-            capture = try Capture()
-            clock = "0:00"
-            started = ProcessInfo.processInfo.systemUptime
-            let tick = Timer(timeInterval: 0.25, target: self, selector: #selector(updateClock(_:)),
-                             userInfo: nil, repeats: true)
-            RunLoop.main.add(tick, forMode: .common)
-            timer = tick
-            transition(.recording, "recording")
-        } catch { problem("audioError") }
+    private func begin(deviceID: String) {
+        let token = utterance
+        Task { @MainActor [weak self] in
+            do {
+                let recorder = try await Task.detached(priority: .userInitiated) {
+                    try Capture(deviceID: deviceID)
+                }.value
+                guard let self, self.utterance == token, self.phase == .requesting else {
+                    recorder.cancel()
+                    return
+                }
+                self.capture = recorder
+                self.clock = "0:00"
+                self.started = ProcessInfo.processInfo.systemUptime
+                let tick = Timer(timeInterval: 0.25, target: self, selector: #selector(AppController.updateClock(_:)),
+                                 userInfo: nil, repeats: true)
+                RunLoop.main.add(tick, forMode: .common)
+                self.timer = tick
+                self.transition(.recording, "recording")
+            } catch { self?.problem("audioError") }
+        }
     }
 
     @objc private func updateClock(_ timer: Timer) {
@@ -275,7 +387,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     private func cleanup() {
         timer?.invalidate()
         timer = nil
-        if phase == .recording { capture?.stop() }
+        if phase == .recording { capture?.cancel() }
         capture = nil
         destination = nil
     }
@@ -283,7 +395,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     private func problem(_ text: String) {
         cleanup()
         transition(.idle, text)
-        if text == "micError" { showSettings() }
+        if text == "micError" || text == "audioError" { showSettings() }
     }
 
     private func finish() {
@@ -292,8 +404,6 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         timer = nil
         capture.stop()
         transition(.processing, "working")
-        // Keep the stopped recorder and directory lifetime on MainActor.
-        // Only immutable values cross into the decoding task.
         let language = speechLanguage
         let folder = capture.folder
         Task { @MainActor [weak self] in
@@ -310,32 +420,108 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    // Exercise AppKit in an isolated pasteboard. Do not read the user's
-    // clipboard, send events to another process or request extra permissions.
-    private func checkDesktop() {
-        guard let registered = DictationShortcut({}) else {
-            fail("Could not register Control-Shift-Space")
+    @objc func showLastText() {
+        guard case .normal = mode, !lastText.isEmpty else { return }
+        if lastPanel == nil {
+            let content = NSHostingView(rootView: LastTextView(model: self))
+            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: content.fittingSize),
+                                styleMask: [.titled, .closable, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.title = L10n.text("lastText")
+            panel.isReleasedWhenClosed = false
+            panel.isRestorable = false
+            panel.isFloatingPanel = true
+            panel.level = .floating
+            panel.becomesKeyOnlyIfNeeded = true
+            panel.hidesOnDeactivate = false
+            panel.contentView = content
+            panel.center()
+            lastPanel = panel
         }
+        lastPanel?.orderFrontRegardless()
+    }
+
+    func closeLastText() { lastPanel?.close() }
+
+    func copyLastText() {
+        guard case .normal = mode, !lastText.isEmpty else { return }
+        let copied = writeLastText(to: .general)
+        if phase == .idle { transition(.idle, copied ? "copied" : "clipboardError") }
+        if copied { closeLastText() }
+    }
+
+    private func writeLastText(to board: NSPasteboard) -> Bool {
+        guard !lastText.isEmpty else { return false }
+        board.clearContents()
+        return board.setString(lastText, forType: .string)
+    }
+
+    // No microphone, login item, global mouse monitor, permission prompts or
+    // general clipboard during CI. Exercise both registrations and recovery.
+    private func checkDesktop() {
+        let defaults = DesktopPreferences()
+        guard defaults.tripleClick, defaults.autoHide, !defaults.paste, defaults.deviceID.isEmpty,
+              defaults.uiLanguage == "auto", defaults.speechLanguage == "auto",
+              Bundle.main.image(forResource: "EVECTUM") != nil,
+              defaults.shortcut == .controlOption, ShortcutChoice.allCases.count == 2,
+              FloatingMic.selfTest() else { fail("Desktop defaults or microphone panel failed") }
+        // A changed device, shortcut or language must not leak into the live
+        // settings until Save. Never write into the user's defaults in CI.
+        draft.deviceID = "nonexistent-test-input"
+        draft.speechLanguage = "ro"
+        chooseShortcut(.controlShift)
+        guard missingDevice, saved == defaults, draft != saved else { fail("Settings draft isolation failed") }
+        draft = defaults
+        guard !missingDevice else { fail("System microphone fallback failed") }
+        print("FLOATING_MIC_OK")
+        for choice in ShortcutChoice.allCases {
+            guard let registered = makeShortcut(choice) else { fail("Could not register " + choice.title) }
+            shortcut = registered
+        }
+        shortcut = nil
         let privateBoard = NSPasteboard.withUniqueName()
         defer { privateBoard.releaseGlobally() }
         let sample = "Bună ziua. Hello. Привет."
         commit(sample, board: privateBoard)
         let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 50))
         field.isRichText = false
-        guard message == "copied", field.readSelection(from: privateBoard),
+        guard message == "copied", lastText == sample, field.readSelection(from: privateBoard),
               field.string == sample else { fail("Local text insertion failed") }
-        withExtendedLifetime(registered) {
-            print("DESKTOP_OK hotkey=registered pasteboard=private textview=matched")
-        }
+        privateBoard.clearContents()
+        guard writeLastText(to: privateBoard), privateBoard.string(forType: .string) == sample
+        else { fail("Last text recovery failed") }
+        commit("", board: privateBoard)
+        guard message == "empty", lastText == sample, privateBoard.string(forType: .string) == sample
+        else { fail("Empty input changed prior text") }
+        print("DESKTOP_OK hotkey=registered pasteboard=private textview=matched")
+        print("CONTROLS_OK shortcut=2 lastText=matched floating=ok")
+        lastText = ""
         transition(.idle, "ready")
     }
 
     private func commit(_ text: String, board: NSPasteboard) {
         guard !text.isEmpty else { problem("empty"); return }
-        board.clearContents()
-        guard board.setString(text, forType: .string) else { problem("clipboardError"); return }
-        let requested = paste && destination?.requestPaste(changeCount: board.changeCount) == true
+        lastText = text // RAM only, never serialized to preferences.
+        guard writeLastText(to: board) else {
+            problem("clipboardError")
+            showLastText()
+            return
+        }
+        let target = destination
+        let requested = saved.paste && target?.requestPaste(changeCount: board.changeCount) == true
         cleanup()
         transition(.idle, requested ? "pasteSent" : "copied")
+        guard case .normal = mode else { return }
+        guard requested, let target else {
+            if settings?.isVisible != true || NSApp.isActive == false { showLastText() }
+            return
+        }
+        let token = utterance
+        let count = text.utf16.count
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.utterance == token, self.phase == .idle,
+                  !target.caretMoved(afterUTF16Count: count) else { return }
+            self.showLastText()
+        }
     }
 }

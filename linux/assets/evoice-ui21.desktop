@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=E-Voice
+GenericName=Offline dictation
+GenericName[ru]=Голосовой ввод
+GenericName[ro]=Dictare offline
+Comment=Dictate locally in 21 languages
+Comment[ru]=Локальная диктовка на 21 языке
+Comment[ro]=Dictare locală în 21 de limbi
+Exec=/opt/evoice-ui21/evoice
+Icon=evoice-ui21
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=false

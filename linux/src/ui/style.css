@@ -1,0 +1,46 @@
+/* The panel uses logical GTK pixels. The compositor handles monitor scaling. */
+#evoice, #evoice > box, #evoice viewport, #top {
+    background: #f0f6f6; color: #203641;
+}
+#evoice decoration {border-radius: 17px; border: 1px solid #92aaaf;}
+#top {padding: 18px 22px 0; border-radius: 16px 16px 0 0;}
+#evoice label, #top label {color: #213844; font-size: 15px;}
+#top #heading {font-size: 26px; font-weight: 600;}
+#evoice #section {font-size: 16px; font-weight: 600;}
+#evoice #dim, #evoice #version {color: #455d63; font-size: 13px;}
+#evoice #wordmark {font-family: serif; font-size: 17px; font-weight: 600;}
+#evoice button, #top button, #evoice combobox button {
+    background: #fbfdfd; border: 1px solid #b8cccd;
+    border-radius: 8px; box-shadow: none; text-shadow: none; padding: 4px 10px;
+    min-height: 20px; min-width: 18px; color:#213844; font-size: 15px;
+}
+#evoice button:hover, #top button:hover, #evoice combobox button:hover {
+    background: #e4f2f2; border-color: #77a6a7;
+}
+#evoice button:focus, #top button:focus {border-color: #40757b;}
+#evoice combobox button {border-color: #91a5aa; padding:3px 10px;}
+#evoice combobox arrow {color: #2a5760;}
+#top #quiet, #top #telegram {border-color: transparent; background: transparent; padding:4px 7px;}
+#top #telegram label {text-decoration-line: none; color:#213844;}
+#top #quiet:hover, #top #telegram:hover {background: #dfecec;}
+#evoice #strip {background: #dfeded; border-radius: 12px;}
+#evoice #status {color:#2d5b64; padding-left: 7px;}
+#evoice #transcript {border-radius: 8px; border: 1px solid #92aab0; background: #fbfdfd; padding: 7px 11px;}
+#evoice textview, #evoice textview text {background:#fbfdfd; color:#213844; font-size: 15px;}
+#evoice #primary, #evoice #save, #evoice #stop, #evoice #busy {
+    background: #2d5660; border: 0; box-shadow:none; text-shadow:none; border-radius:9px; padding:6px 12px;
+}
+#evoice #primary label, #evoice #save label, #evoice #stop label, #evoice #busy label {color:#fff;}
+#evoice #primary:hover, #evoice #save:hover {background:#326d72;}
+#evoice #stop {background:#a13839;}
+#evoice #stop:hover {background:#822d2f;}
+#evoice #busy {background:#4b6b75;}
+#evoice switch {min-width:37px; min-height:20px; background:#84989b; border-radius: 13px; border:0; padding:2px;}
+#evoice switch:checked {background:#2d5660;}
+#evoice switch slider {min-width:16px; min-height:16px; border:0; background:#f6fcfa; border-radius: 10px; box-shadow:none;}
+#evoice switch image {color: transparent;}
+#evoice separator {background:#c2d2d4; min-height: 1px;}
+#evoice button:disabled, #evoice switch:disabled {opacity:0.56;}
+#bubble, #bubble decoration, #bubble button, #bubble button:hover, #bubble button:active, #bubble button:disabled {
+    background: transparent; border:0; min-width:0; min-height:0; padding:0; margin:0; box-shadow:none; opacity:1;
+}

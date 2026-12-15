@@ -8,7 +8,7 @@
     <key>CFBundleName</key><string>E-Voice</string>
     <key>CFBundleIconFile</key><string>EVoice.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>CFBundleShortVersionString</key><string>2.0.0</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

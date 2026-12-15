@@ -64,6 +64,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
                 UserDefaults.standard.set(true, forKey: "EVoice.welcomeShown")
             }
         case .check(let image):
+            if image == nil { checkDesktop() }
             let menu = makeMenu()
             let window = makeWindow()
             settings = window
@@ -291,23 +292,46 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         timer = nil
         capture.stop()
         transition(.processing, "working")
+        // Keep the stopped recorder and directory lifetime on MainActor.
+        // Only immutable values cross into the decoding task.
         let language = speechLanguage
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            defer { capture.removeFiles() }
+        let folder = capture.folder
+        Task { @MainActor [weak self] in
             do {
-                let text = try capture.transcribe(language: language)
-                DispatchQueue.main.async { self?.commit(text) }
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try Capture.transcribe(folder: folder, language: language)
+                }.value
+                self?.commit(text, board: .general)
             } catch DictationError.engine(_) {
-                DispatchQueue.main.async { self?.problem("engineError") }
+                self?.problem("engineError")
             } catch {
-                DispatchQueue.main.async { self?.problem("audioError") }
+                self?.problem("audioError")
             }
         }
     }
 
-    private func commit(_ text: String) {
+    // Exercise AppKit in an isolated pasteboard. Do not read the user's
+    // clipboard, send events to another process or request extra permissions.
+    private func checkDesktop() {
+        guard let registered = DictationShortcut(action: {}) else {
+            fail("Could not register Control-Shift-Space")
+        }
+        let privateBoard = NSPasteboard.withUniqueName()
+        defer { privateBoard.releaseGlobally() }
+        let sample = "Bună ziua. Hello. Привет."
+        commit(sample, board: privateBoard)
+        let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 50))
+        field.isRichText = false
+        guard message == "copied", field.readSelection(from: privateBoard),
+              field.string == sample else { fail("Local text insertion failed") }
+        withExtendedLifetime(registered) {
+            print("DESKTOP_OK hotkey=registered pasteboard=private textview=matched")
+        }
+        transition(.idle, "ready")
+    }
+
+    private func commit(_ text: String, board: NSPasteboard) {
         guard !text.isEmpty else { problem("empty"); return }
-        let board = NSPasteboard.general
         board.clearContents()
         guard board.setString(text, forType: .string) else { problem("clipboardError"); return }
         let requested = paste && destination?.requestPaste(changeCount: board.changeCount) == true

@@ -12,7 +12,7 @@ On first launch select your interface language and dictation language independen
 
 On a Mac with Xcode command-line tools, Python 3.9 or later and Rust 1.88.0, run `bash macos/build.sh` from the repository root. The workflow runs this script on each native architecture. It needs network access to build and fetch test speech. The installed app uses its own bundled recognition model. See the output in `dist/` and `evidence/`.
 
-The Rust library shares the original desktop WAV reader and long-recording segmentation. It controls phrase boundaries, language selection and access to a C++ ONNX Runtime bridge. The AppKit and SwiftUI client captures PCM16 and exposes a test CLI. Run the executable inside the app with `--transcribe input.wav auto` for a canonical mono or stereo PCM16 WAV at 16 kHz. The UI smoke test avoids microphone and Accessibility prompts. Verify the real microphone, hotkey and cross-app paste in a user session separately.
+The Rust library shares the original desktop WAV reader and long-recording segmentation. It controls phrase boundaries, language selection and access to a C++ ONNX Runtime bridge. The AppKit and SwiftUI client captures PCM16 and exposes a test CLI. Run the executable inside the app with `--transcribe input.wav auto` for a canonical mono or stereo PCM16 WAV at 16 kHz. The UI smoke test registers and releases the shortcut and inserts multilingual text in a local NSTextView via a private pasteboard. It avoids microphone and Accessibility prompts. Verify the real microphone, hotkey and cross-app paste in a user session separately.
 
 ## Dependencies and fixtures
 

@@ -29,5 +29,6 @@ print(json.dumps(dict(commit=os.getenv("GITHUB_SHA"), run=os.getenv("GITHUB_RUN_
     binary_sha256=digest(c / "MacOS" / pl["CFBundleExecutable"]),
     ort_sha256=digest(c / "Frameworks/libonnxruntime.dylib"), resources=files, locales=languages,
     speech_checks=len(checks), signing="ad hoc", launch="SMOKE_OK",
-    pending=["microphone hardware", "system hotkey", "paste in another application", "Apple notarization"]),
+    shortcut_registration=True, private_pasteboard_to_text_view=True,
+    pending=["microphone hardware", "physical hotkey press", "paste in another application", "Apple notarization"]),
     indent=2))

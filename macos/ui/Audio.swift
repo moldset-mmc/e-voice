@@ -22,7 +22,7 @@ enum Recognition {
 
 /// Keep recordings in a per-dictation private directory, never in Documents or iCloud.
 final class Capture {
-    private let folder: URL
+    let folder: URL
     private let recorder: AVAudioRecorder
     static let maxSeconds = 300
     static let rate = 16_000
@@ -62,7 +62,7 @@ final class Capture {
         recorder.stop()
     }
 
-    func transcribe(language: String) throws -> String {
+    static func transcribe(folder: URL, language: String) throws -> String {
         // AVFoundation can include variable-length metadata chunks. Normalize to
         // the canonical PCM16 header before handing this file to the Rust core.
         let wav = folder.appendingPathComponent("speech.wav")

@@ -56,6 +56,7 @@ codesign --verify --strict --deep --verbose=2 "$tested"
 bin="$tested/Contents/MacOS/EVoice"
 "$bin" --smoke-test | tee evidence/launch.txt
 grep -F 'SMOKE_OK locales=21' evidence/launch.txt
+grep -F 'DESKTOP_OK hotkey=registered pasteboard=private textview=matched' evidence/launch.txt
 "$bin" --preview-screenshot "$PWD/evidence/settings.png" -AppleLanguages '(ru)'
 sips -g pixelHeight -g pixelWidth evidence/settings.png
 bash macos/fixtures/check.sh "$bin" "$work/speech"

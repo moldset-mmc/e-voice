@@ -28,14 +28,17 @@ def prepare(work, model, ort):
     (work / "lib").symlink_to(ort / "lib")
     engine = ROOT / "engine" / "engine.cpp"
     subprocess.run([
-        os.environ.get("CXX", "c++"), "-std=c++17", "-O2",
+        os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-fPIC",
+        "-fvisibility=hidden", "-fstack-protector-strong",
         "-isystem", ort / "include", "-c", engine, "-o", work / "engine.o",
     ], check=True)
+    # Follow build.rs so the engine is linked before the platform C runtime.
+    subprocess.run([os.environ.get("AR", "ar"), "crs", "libevoice_engine.a", "engine.o"],
+                   cwd=work, check=True)
     subprocess.run([
         "rustc", "--edition=2021", "-O", "capture.rs", "-L", ort / "lib",
-        "-C", "link-arg=engine.o", "-C", "link-arg=-lstdc++",
-        "-C", "link-arg=-lonnxruntime", "-C", "link-arg=-lm",
-        "-C", "link-arg=-lgcc_s", "-C", "link-arg=-Wl,-rpath,$ORIGIN/lib",
+        "-L", "native=.", "-l", "static=evoice_engine", "-l", "dylib=onnxruntime",
+        "-l", "dylib=stdc++", "-C", "link-arg=-Wl,-rpath,$ORIGIN/lib",
     ], cwd=work, check=True)
     bins = work / "mock"
     bins.mkdir()

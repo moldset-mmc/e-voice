@@ -313,7 +313,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     // Exercise AppKit in an isolated pasteboard. Do not read the user's
     // clipboard, send events to another process or request extra permissions.
     private func checkDesktop() {
-        guard let registered = DictationShortcut(action: {}) else {
+        guard let registered = DictationShortcut({}) else {
             fail("Could not register Control-Shift-Space")
         }
         let privateBoard = NSPasteboard.withUniqueName()

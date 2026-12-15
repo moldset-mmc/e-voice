@@ -21,7 +21,7 @@ plutil -lint macos/Info.plist macos/Resources/*.lproj/InfoPlist.strings
 python3 -B macos/test_locales.py -v
 cargo test --locked --offline --manifest-path macos/core/Cargo.toml
 cargo build --release --locked --offline --manifest-path macos/core/Cargo.toml
-swiftc -swift-version 5 -typecheck -import-objc-header macos/Bridge.h macos/ui/*.swift
+swiftc -parse-as-library -whole-module-optimization -swift-version 5 -typecheck -import-objc-header macos/Bridge.h macos/ui/*.swift
 bash macos/engine/build.sh "$out/engine"
 cp macos/Info.plist "$c/"
 cp -R macos/Resources/*.lproj "$res/"
@@ -29,7 +29,7 @@ cp -R "$out/engine/model" "$res/model"
 cp "$out/engine/lib/libonnxruntime.dylib" "$c/Frameworks/"
 cp LICENSE "$res/EVoice-LICENSE.txt"
 python3 macos/icon.py assets/evoice.ico "$res/EVoice.icns"
-swiftc -target "$arch-apple-macosx13.4" -swift-version 5 -O \
+swiftc -parse-as-library -whole-module-optimization -target "$arch-apple-macosx13.4" -swift-version 5 -O \
   -import-objc-header macos/Bridge.h macos/ui/*.swift \
   -Xlinker "$CARGO_TARGET_DIR/release/libevoice_core.a" \
   -Xlinker "$out/engine/libengine.a" -L "$out/engine/lib" -lonnxruntime -lc++ \

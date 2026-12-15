@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds release candidates only. No installation, repo changes or publication.
+# Build and verify Linux packages without installing or publishing them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 022
@@ -37,7 +37,7 @@ ln -s ../../opt/evoice-ui21/evoice "$d/usr/bin/evoice-ui21"
 size=$(du -sk "$d/opt" "$d/usr"|awk '{s+=$1} END{print s}')
 cat > "$d/DEBIAN/control" <<CONTROL
 Package: evoice-ui21
-Version: 2.0.0~rc2-1
+Version: 2.0.0-1
 Section: utils
 Priority: optional
 Architecture: $arch
@@ -45,12 +45,14 @@ Maintainer: E-Voice contributors <noreply@users.noreply.github.com>
 Installed-Size: $size
 Depends: libc6 (>= 2.39), libstdc++6 (>= 12), libgcc-s1, libcairo2, libgtk-3-0t64 | libgtk-3-0, libx11-6, libxtst6, libxcb1, libxcb-xinput0, pulseaudio-utils
 Homepage: https://github.com/moldset-mmc/e-voice
-Description: E-Voice offline multilingual dictation for Linux (preview)
+Description: E-Voice offline multilingual dictation for Linux
  Embedded INT4 model and 21 interface languages. X11 supports global
  shortcuts. Use manual paste on Wayland.
 CONTROL
-id="E-Voice-2.0.0-rc2-UI21-linux-$arch"
+id="E-Voice-2.0.0-UI21-linux-$arch"
 dpkg-deb -Zgzip -z2 --root-owner-group --build "$d" "dist/$id.deb"
+test "$(dpkg-deb -f "dist/$id.deb" Version)" = '2.0.0-1'
+test "$(dpkg-deb -f "dist/$id.deb" Architecture)" = "$arch"
 tar --numeric-owner --owner=0 --group=0 --sort=name --mtime="@$SOURCE_DATE_EPOCH" -C "$d/opt" -cf - evoice-ui21 | gzip -n -2 > "dist/$id.tar.gz"
 (cd dist && sha256sum "$id.deb" "$id.tar.gz" > "$id.sha256" && sha256sum -c "$id.sha256")
 mkdir -p "$t/portable package" "$t/deb package"

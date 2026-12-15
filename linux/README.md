@@ -1,6 +1,6 @@
-# E-Voice 2.0.0 RC2 · Linux UI21
+# E-Voice 2.0.0 · Linux UI21
 
-Тестовая версия для настольного Linux. В приложении 21 язык интерфейса и 21 язык диктовки. Распознавание работает на компьютере. Для записи нужен доступный источник звука PulseAudio или PipeWire с поддержкой PulseAudio. Модель поставляется в комплекте. Подключение к Интернету нужно только при получении зависимостей сборки.
+Приложение для настольного Linux. В приложении 21 язык интерфейса и 21 язык диктовки. Распознавание работает на компьютере. Для записи нужен доступный источник звука PulseAudio или PipeWire с поддержкой PulseAudio. Модель поставляется в комплекте. Подключение к Интернету нужно только при получении зависимостей сборки.
 
 ## Запуск
 
@@ -29,7 +29,7 @@ PCM16 16 kHz mono or stereo, up to five minutes. Exit status 0 means text was re
 
 ## Проверка сборки
 
-Use a native amd64 or arm64 Linux host with Rust 1.88, Cargo, C++17, binutils, dpkg-dev, bash, curl, Python 3.10+, GTK3, Cairo, X11, XTest, libxcb, libxcb-xinput0, pulseaudio-utils and gzip. Install Xvfb and xauth for desktop checks. Run `EV_GUI_TEST=1 bash ci/package.sh` from the source tree. The script validates the fixed ORT and model checksums before use. Set EV_CACHE to an absolute directory to reuse the downloads and EV_OFFLINE=1 to forbid downloads. Rust uses no third-party crates. Tests use Google FLEURS audio with attribution in fixtures/ATTRIBUTION.md. No test recordings are bundled. The script creates release candidates in dist/ and evidence in qa/. It does not publish them.
+Use a native amd64 or arm64 Linux host with Rust 1.88, Cargo, C++17, binutils, dpkg-dev, bash, curl, Python 3.10+, GTK3, Cairo, X11, XTest, libxcb, libxcb-xinput0, pulseaudio-utils and gzip. Install Xvfb and xauth for desktop checks. Run `EV_GUI_TEST=1 bash ci/package.sh` from the source tree. The script validates the fixed ORT and model checksums before use. Set EV_CACHE to an absolute directory to reuse the downloads and EV_OFFLINE=1 to forbid downloads. Rust uses no third-party crates. Tests use Google FLEURS audio with attribution in fixtures/ATTRIBUTION.md. No test recordings are bundled. The script creates packages in dist/ and evidence in qa/. It does not publish them.
 
 ## Distribution
 

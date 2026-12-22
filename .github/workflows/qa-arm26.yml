@@ -1,0 +1,139 @@
+name: E-Voice · Apple Silicon speech checks on macOS 26
+'on':
+  push:
+    branches: [qa/evoice-speech21-c4df852]
+    paths: ['.github/workflows/qa-arm26.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.repository == 'moldset-mmc/e-voice' && github.event.before == '9cb8ee7d914f92e4e77f34bbe1fd8d097bc79896'
+    name: Rebuild and test / mac-arm64
+    runs-on: macos-26
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      SOURCE_COMMIT: '9cb8ee7d914f92e4e77f34bbe1fd8d097bc79896'
+      SOURCE_PARENT: '05ded50abd7b1e701f2b2ae6b650109793a2305f'
+      EXPECTED_ARCH: arm64
+      RUSTUP_TOOLCHAIN: '1.88.0'
+      CARGO_TERM_COLOR: never
+      EV_GUI_TEST: '1'
+    steps:
+      - name: Fetch the triggering workflow commit separately
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: workflow
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require one new workflow and no other changes
+        working-directory: workflow
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git log -1 --format=%P)" = "$SOURCE_COMMIT"
+          test "$(git diff --no-renames --name-status HEAD^ HEAD)" = $'A\t.github/workflows/qa-arm26.yml'
+          test "$(git ls-tree HEAD .github/workflows/qa-arm26.yml | cut -d ' ' -f 1)" = 100644
+          echo "workflow_commit=$GITHUB_SHA"
+      - name: Fetch the approved application and its actual parent
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: '9cb8ee7d914f92e4e77f34bbe1fd8d097bc79896'
+          path: source
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check the pinned source, original five files and native architecture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git log -1 --format=%P)" = "$SOURCE_PARENT"
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(sw_vers -productVersion | cut -d . -f 1)" = 26
+          echo "source_commit=$SOURCE_COMMIT"
+          uname -m
+          sw_vers
+          xcodebuild -version
+          python3 -B qa/repair/accept.py preflight mac-arm64
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Use native FFmpeg or the same version-pinned macOS wheel
+        timeout-minutes: 3
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! ffmpeg -version >/dev/null 2>&1; then
+            helper="$RUNNER_TEMP/ffmpeg-wheel"
+            echo 'imageio-ffmpeg==0.6.0 --hash=sha256:9d2baaf867088508d4a3458e61eeb30e945c4ad8016025545f66c4b5aaef0a61 --hash=sha256:b1ae3173414b5fc5f538a726c4e48ea97edc0d2cdc11f103afee655c463fa742' > "$RUNNER_TEMP/decoder.txt"
+            python3 -m pip install --require-hashes --disable-pip-version-check --no-cache-dir --retries 2 --timeout 30 \
+              --no-deps --only-binary=:all: --target "$helper" -r "$RUNNER_TEMP/decoder.txt"
+            binaries=("$helper"/imageio_ffmpeg/binaries/ffmpeg-*)
+            test "${#binaries[@]}" = 1 && test -f "${binaries[0]}" || exit 1
+            chmod +x "${binaries[0]}"
+            mkdir "$RUNNER_TEMP/ffmpeg-bin"
+            ln -s "${binaries[0]}" "$RUNNER_TEMP/ffmpeg-bin/ffmpeg"
+            echo "$RUNNER_TEMP/ffmpeg-bin" >> "$GITHUB_PATH"
+          fi
+      - name: Recreate the original hash-locked 63 human recordings
+        timeout-minutes: 12
+        run: |
+          ffmpeg -version
+          python3 -B qa/speech21/reproduce.py "$RUNNER_TEMP/recordings"
+      - name: Prepare Rust
+        run: rustup toolchain install 1.88.0 --profile minimal --no-self-update
+      - name: Restore the pinned model if the prior archive is still available
+        env:
+          EVOICE_MODEL_ARTIFACT_TOKEN: ${{ github.token }}
+        run: |
+          if ! python3 -B tools/restore_int4_model.py .mac-build/engine/model; then
+            echo "The native build must fetch and verify the same model by SHA-256."
+          fi
+      - name: Build and test the native Mac package without publishing
+        id: build
+        continue-on-error: true
+        timeout-minutes: 25
+        run: bash macos/build.sh > "$RUNNER_TEMP/native-build.log" 2>&1
+      - name: Run the unchanged verifier and label source and workflow commits separately
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git diff --exit-code --quiet HEAD --
+          status=0
+          python3 -B qa/repair/accept.py verify mac-arm64 || status=$?
+          # The unchanged verifier records GITHUB_SHA, which identifies the triggering workflow.
+          # Preserve the raw file locally. Label the checked-out application separately in the export.
+          python3 -B - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          raw = root / "repair-results/mac-arm64.json"
+          data = json.loads(raw.read_text(encoding="utf-8"))
+          source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          workflow = os.environ["GITHUB_SHA"]
+          if (source != os.environ["SOURCE_COMMIT"] or source == workflow or
+                  data["source_commit"] != workflow or data["parent_commit"] != os.environ["SOURCE_PARENT"] or
+                  (data["system"], data["arch"]) != ("Darwin", "arm64")):
+              raise ValueError("Unexpected report provenance")
+          data.update(source_commit=source, workflow_commit=workflow)
+          destination = root / "arm26-results"
+          destination.mkdir()
+          (destination / raw.name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+          exit "$status"
+      - name: Retain only the numerical report and hashes
+        if: ${{ !cancelled() && (success() || failure()) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: repaired-mac-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/arm26-results/mac-arm64.json
+          if-no-files-found: error
+          retention-days: 7

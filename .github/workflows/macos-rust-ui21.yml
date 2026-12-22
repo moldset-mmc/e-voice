@@ -2,7 +2,7 @@ name: E-Voice Rust 2.0 · macOS UI21 RC2
 'on':
   push:
     branches: [preview/evoice-ui21-desktop-rc2]
-    paths: ['macos/**', '.github/workflows/macos-rust-ui21.yml']
+    paths: ['macos/**', '.github/workflows/macos-rust-ui21.yml', 'tools/restore_int4_model.py']
 
 permissions:
   contents: read

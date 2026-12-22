@@ -82,9 +82,18 @@ def main():
         if digest(artifact) != ZIP_SHA:
             raise SystemExit("Previously tested CI artifact SHA-256 mismatch")
         with zipfile.ZipFile(artifact) as outer:
-            entry = outer.getinfo("E-Voice-Rust-2.0.0-UI21-x86_64.zip")
-            with outer.open(entry) as source, archive.open("wb") as output:
-                shutil.copyfileobj(source, output)
+            # Actions can preserve a relative ZIP path or store the app members
+            # directly. The outer archive is pinned; individual model hashes
+            # remain authoritative regardless of its packaging layout.
+            nested = [e for e in outer.infolist()
+                      if not e.is_dir() and e.filename.lower().endswith(".zip")]
+            if len(nested) > 1:
+                raise RuntimeError("Ambiguous nested archives in pinned artifact")
+            if nested:
+                with outer.open(nested[0]) as source, archive.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+            else:
+                archive = artifact
         restore(archive, dest, pending, work)
     for name, expected in FILES.items():
         if not valid(dest / name, expected):

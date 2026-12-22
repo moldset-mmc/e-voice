@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [preview/evoice-ui21-desktop-rc2]
-    paths: ['linux/**', '.github/workflows/linux-ui21.yml']
+    paths: ['linux/**', '.github/workflows/linux-ui21.yml', 'tools/restore_int4_model.py']
 permissions:
   contents: read
   actions: read

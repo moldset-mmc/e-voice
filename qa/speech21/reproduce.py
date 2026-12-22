@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -47,6 +48,40 @@ def wav_bytes(pcm):
     return buf.getvalue()
 
 
+def fleurs_pcm(audio):
+    # The 54 pinned FLEURS utterances are little-endian mono float32 WAVs.
+    # Match the original RC2 fixture converter, independent of SIMD rounding.
+    if (len(audio) < 58 or audio[:4] != b'RIFF' or audio[8:16] != b'WAVEfmt '
+            or struct.unpack_from('<HHI', audio, 20) != (3, 1, 16000)
+            or struct.unpack_from('<H', audio, 34)[0] != 32
+            or audio[50:54] != b'data' or (len(audio) - 58) % 4
+            or struct.unpack_from('<I', audio, 54)[0] != len(audio) - 58):
+        raise ValueError('unexpected FLEURS float WAV layout')
+    return b''.join(struct.pack('<h', min(32767, max(-32768, round(x * 32768))))
+                    for x, in struct.iter_unpack('<f', audio[58:]))
+
+
+def common_voice_wav(audio, row):
+    # Prefer the native decoder. Retry with scalar operations only if needed.
+    for flags in ([], ['-cpuflags', '0']):
+        try:
+            pcm = subprocess.run(
+                ['ffmpeg', '-nostdin', '-v', 'error', *flags, '-i', 'pipe:0',
+                 '-threads', '1', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'],
+                input=audio, stdout=subprocess.PIPE, timeout=45, check=True).stdout
+            data = wav_bytes(pcm)
+            if sha(data) != row['sha256']:
+                data = wav_bytes(restore_pcm(row['wav'], pcm))
+            if sha(data) == row['sha256']:
+                return data
+        except (ValueError, OverflowError, subprocess.SubprocessError):
+            if flags:
+                raise
+        if not flags:
+            print(f"{row['wav']}: retrying MP3 with scalar FFmpeg", flush=True)
+    raise ValueError(f"{row['wav']} MP3 conversion failed both WAV checksum checks")
+
+
 def prepare(group, output, cache):
     code = group[0]['lang']
     cv = code in ['ba','tk','tt']
@@ -84,11 +119,7 @@ def prepare(group, output, cache):
             audio = stream.extractfile(member).read()
             if sha(audio) != row['source_sha256']:
                 raise ValueError('source audio changed')
-            pcm = subprocess.run(['ffmpeg','-nostdin','-v','error','-i','pipe:0','-threads','1','-ac','1',
-                                  '-ar','16000','-f','s16le','pipe:1'],input=audio,stdout=subprocess.PIPE,check=True).stdout
-            data = wav_bytes(pcm)
-            if sha(data) != row['sha256'] and cv:
-                data = wav_bytes(restore_pcm(row['wav'],pcm))
+            data = common_voice_wav(audio, row) if cv else wav_bytes(fleurs_pcm(audio))
             if sha(data) != row['sha256']:
                 raise ValueError(f"{row['wav']} WAV checksum differs. Check FFmpeg version and architecture.")
             (output / row['wav']).write_bytes(data)

@@ -28,14 +28,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Check isolated QA commit and unchanged application sources
         shell: bash
         run: |
           set -euo pipefail
           base=c4df852cd7a2e54b0f255b610e8e79bf53ebcb96
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse HEAD^)" = "42210e4dbb9b4bbeda2228e43f4e9597455d71ed"
+          test "$(git rev-parse HEAD^^)" = "$base"
           git diff --exit-code --quiet "$base" HEAD -- . ':!qa/speech21/**' ':!.github/workflows/qa-speech21.yml'
       - name: Download and verify the pinned GitHub artifact
         env:

@@ -305,14 +305,22 @@ final class FloatingMic: NSObject {
         resetTimer()
     }
 
+    private static func summonOrigin(_ point: NSPoint, mic: NSRect, size: NSSize, area: NSRect) -> NSPoint {
+        let gap: CGFloat = 12
+        let above = point.y + gap - mic.minY
+        let below = point.y - gap - mic.maxY
+        let y = above + size.height <= area.maxY || below < area.minY ? above : below
+        return clamp(NSPoint(x: point.x - mic.midX, y: y), size: size, area: area)
+    }
+
     private func click(_ event: NSEvent) {
         guard !stopped, !tracking, event.window !== panel else { return }
         let point = NSEvent.mouseLocation
         guard clicks.accept(point, time: event.timestamp, interval: NSEvent.doubleClickInterval),
               let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return }
-        let width = panel.frame.width
-        let x = point.x + 12 + width <= screen.visibleFrame.maxX ? point.x + 12 : point.x - 12 - width
-        move(NSPoint(x: x, y: point.y - panel.frame.height / 2), pointer: point)
+        let origin = Self.summonOrigin(point, mic: mic.frame, size: panel.frame.size,
+                                      area: screen.visibleFrame)
+        move(origin, pointer: point)
         show()
     }
 
@@ -368,6 +376,15 @@ final class FloatingMic: NSObject {
         guard area.contains(NSRect(origin: origin, size: size)), !widget.panel.canBecomeKey,
               !widget.panel.canBecomeMain, widget.surface.subviews.count == 3,
               widget.mic.icon == .microphone else { return false }
+        let target = NSPoint(x: -640, y: 300)
+        let mic = widget.mic.frame
+        let above = summonOrigin(target, mic: mic, size: size, area: area)
+        let top = NSPoint(x: -640, y: area.maxY - 1)
+        let below = summonOrigin(top, mic: mic, size: size, area: area)
+        guard above.x + mic.midX == target.x, above.y + mic.minY == target.y + 12,
+              below.y + mic.maxY == top.y - 12,
+              area.contains(NSRect(origin: above, size: size)),
+              area.contains(NSRect(origin: below, size: size)) else { return false }
         widget.show()
         widget.mic.performClick(nil)
         widget.update(phase: .recording, tripleClick: false, autoHide: true)

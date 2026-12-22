@@ -281,34 +281,36 @@ pub(crate) fn menu_anchor() -> Option<RECT> {
     Some(rect)
 }
 
+fn summon_position(cursor: POINT, work: RECT, layout: &Layout, gap: i32) -> POINT {
+    let center_left = cursor.x - layout.microphone / 2;
+    let show_left = center_left - layout.menu - layout.gap >= work.left
+        || center_left + layout.width() > work.right;
+    MENU_LEFT.set(show_left);
+    let above = cursor.y - gap - layout.microphone;
+    let below = cursor.y + gap;
+    let y = if above >= work.top || below + layout.microphone > work.bottom {
+        above
+    } else {
+        below
+    };
+    ui_theme::fit(
+        POINT {
+            x: center_left - layout.microphone_x(),
+            y,
+        },
+        layout.width(),
+        layout.microphone,
+        work,
+    )
+}
+
 pub(crate) fn summon_at(cursor: POINT) {
     let Some(&hwnd) = CONTROL.get() else {
         return;
     };
     let work = ui_theme::work_area(cursor);
     let mut layout = Layout::new(Dpi::for_window(hwnd));
-    let place = |layout: &Layout, dpi: Dpi| {
-        let gap = dpi.px(16);
-        let left = cursor.x - work.left;
-        let right = work.right - cursor.x;
-        let show_left =
-            left >= layout.width() + gap || (right < layout.width() + gap && left >= right);
-        MENU_LEFT.set(show_left);
-        let x = if show_left {
-            cursor.x - gap - layout.width()
-        } else {
-            cursor.x + gap
-        };
-        ui_theme::fit(
-            POINT {
-                x,
-                y: cursor.y - layout.microphone / 2,
-            },
-            layout.width(),
-            layout.microphone,
-            work,
-        )
-    };
+    let place = |layout: &Layout, dpi: Dpi| summon_position(cursor, work, layout, dpi.px(16));
     HOVER.set(None);
     PRESS.take();
     unsafe {
@@ -686,6 +688,34 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summon_centers_mic_above_cursor_and_uses_below_near_top() {
+        let work = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        for dpi in [96, 120, 144, 192, 288] {
+            let dpi = Dpi::new(dpi);
+            let layout = Layout::new(dpi);
+            let gap = dpi.px(16);
+            let cursor = POINT { x: -960, y: 500 };
+            let at = summon_position(cursor, work, &layout, gap);
+            assert_eq!(
+                at.x + layout.microphone_x() + layout.microphone / 2,
+                cursor.x
+            );
+            assert_eq!(at.y + layout.microphone + gap, cursor.y);
+            let top = summon_position(POINT { x: -960, y: 1 }, work, &layout, gap);
+            assert_eq!(top.y, 1 + gap);
+            for x in [work.left, work.right - 1] {
+                let edge = summon_position(POINT { x, y: 500 }, work, &layout, gap);
+                assert!(edge.x >= work.left && edge.x + layout.width() <= work.right);
+            }
+        }
+    }
 
     #[test]
     fn stacked_controls_keep_distinct_hit_targets_at_scaled_sizes() {

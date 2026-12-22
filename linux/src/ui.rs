@@ -135,6 +135,36 @@ unsafe fn populate(w: W, first: &str, active: &str) {
             .unwrap_or(0),
     );
 }
+fn summon_position((x, y): (i32, i32), area: &Rect, height: i32) -> (i32, i32) {
+    let (mic_x, mic_y, diameter) = draw::BUTTONS[0];
+    let gap = 14;
+    let above = y - gap - mic_y - diameter;
+    let below = y + gap - mic_y;
+    let top = if above >= area.y || below + height > area.y + area.height {
+        above
+    } else {
+        below
+    };
+    (x - mic_x - diameter / 2, top)
+}
+
+#[cfg(test)]
+#[test]
+fn summon_centers_mic_above_cursor_and_flips_near_top() {
+    let area = Rect {
+        x: -1920,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let (mic_x, mic_y, diameter) = draw::BUTTONS[0];
+    let (x, y) = summon_position((-960, 500), &area, 54);
+    assert_eq!(x + mic_x + diameter / 2, -960);
+    assert_eq!(y + mic_y + diameter + 14, 500);
+    let (_, top) = summon_position((-960, 1), &area, 54);
+    assert_eq!(top + mic_y, 15);
+}
+
 unsafe fn place(w: W, point: Option<(i32, i32)>) {
     let d = gdk_display_get_default();
     let mut m = match point {
@@ -154,7 +184,7 @@ unsafe fn place(w: W, point: Option<(i32, i32)>) {
     let right = rect.x + rect.width - width.max(84);
     let bottom = rect.y + rect.height - height.max(54);
     let (x, y) = point
-        .map(|(x, y)| (x + 14, y + 14))
+        .map(|point| summon_position(point, &rect, height.max(54)))
         .unwrap_or((right - 28, bottom - 32));
     gtk_window_move(w, x.min(right).max(rect.x), y.min(bottom).max(rect.y));
 }

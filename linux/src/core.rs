@@ -1,5 +1,7 @@
 //! Offline recognition. The phrase detector mirrors the macOS implementation.
 //! Boundaries are evaluated every 20 ms before requesting model inference.
+#[path = "uzbek.rs"]
+mod uzbek;
 use crate::{segmentation, wav};
 
 pub const RATE: usize = 16_000;
@@ -83,6 +85,7 @@ pub(crate) fn decode(
             continue;
         }
         let phrase = recognize(part, lang)?;
+        let phrase = uzbek::normalize(&phrase, lang);
         for word in phrase.split_whitespace() {
             if !text.is_empty() {
                 text.push(' ');
@@ -106,6 +109,14 @@ mod tests {
         ]
         .concat()
     }
+    #[test]
+    fn uzbek_context_does_not_leak_to_next_segment() {
+        let mut phrases = ["Bugun o'rik", "O'Neill", "g'isht"].into_iter();
+        let transcript =
+            decode(&mixed(), "auto", |_, _| Ok(phrases.next().unwrap().into())).unwrap();
+        assert_eq!(transcript, "Bugun oʻrik O'Neill g'isht");
+    }
+
     #[test]
     fn variable_language_single_line() {
         let mut words = [" Bună\nziua ", "Hello", " Привет "].into_iter();

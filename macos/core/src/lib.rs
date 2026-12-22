@@ -1,6 +1,8 @@
 //! Offline recognition, with the shared desktop 20-second segmentation.
 #[path = "../../../src/segmentation.rs"]
 mod segmentation;
+#[path = "../../../linux/src/uzbek.rs"]
+mod uzbek;
 mod wav;
 
 const RATE: usize = 16_000;
@@ -76,6 +78,7 @@ fn decode(
             continue;
         }
         let phrase = recognize(part, lang)?;
+        let phrase = uzbek::normalize(&phrase, lang);
         for word in phrase.split_whitespace() {
             if !text.is_empty() {
                 text.push(' ');
@@ -101,6 +104,14 @@ mod tests {
         ]
         .concat()
     }
+    #[test]
+    fn uzbek_context_does_not_leak_to_next_segment() {
+        let mut phrases = ["Bugun o'rik", "O'Neill", "g'isht"].into_iter();
+        let transcript =
+            decode(&mixed(), "auto", |_, _| Ok(phrases.next().unwrap().into())).unwrap();
+        assert_eq!(transcript, "Bugun oʻrik O'Neill g'isht");
+    }
+
     #[test]
     fn variable_language_single_line() {
         let mut words = [" Bună\nziua ", "Hello", " Привет "].into_iter();

@@ -1,0 +1,62 @@
+{
+  "linux-amd64-deb": {
+    "artifact_id": 17572706893,
+    "artifact_name": "Linux-UI21-DEB-ubuntu-24.04",
+    "expires_at": "2026-12-29T17:11:04Z",
+    "machine": "x86_64",
+    "package": "E-Voice-2.0.0-UI21-linux-amd64.deb",
+    "platform": "Linux",
+    "run_id": 51118498346,
+    "sha256": "ff4e653edd92748d4c39262b65d67ff7dcadbded1ba6c45c976546b8c1fcfc32"
+  },
+  "linux-amd64-tar": {
+    "artifact_id": 17571408718,
+    "artifact_name": "Linux-UI21-TAR-ubuntu-24.04",
+    "expires_at": "2026-12-29T17:11:07Z",
+    "machine": "x86_64",
+    "package": "E-Voice-2.0.0-UI21-linux-amd64.tar.gz",
+    "platform": "Linux",
+    "run_id": 51118498346,
+    "sha256": "faaa64bd3aa5abcfc462dc09f91e7106c47dd6c0b048f323686d21e964115d0c"
+  },
+  "linux-arm64-deb": {
+    "artifact_id": 17573056224,
+    "artifact_name": "Linux-UI21-DEB-ubuntu-24.04-arm",
+    "expires_at": "2026-12-29T17:11:05Z",
+    "machine": "aarch64",
+    "package": "E-Voice-2.0.0-UI21-linux-arm64.deb",
+    "platform": "Linux",
+    "run_id": 51118498346,
+    "sha256": "3222c00b4391f1ac589585ba1258f0e934333b2d608f16bea40e7b67beedc0f9"
+  },
+  "linux-arm64-tar": {
+    "artifact_id": 17573735025,
+    "artifact_name": "Linux-UI21-TAR-ubuntu-24.04-arm",
+    "expires_at": "2026-12-29T17:11:09Z",
+    "machine": "aarch64",
+    "package": "E-Voice-2.0.0-UI21-linux-arm64.tar.gz",
+    "platform": "Linux",
+    "run_id": 51118498346,
+    "sha256": "dc51cd3724ab883cea98c673e5ad206a82a3799ac6776cab4c47badc2e42e387"
+  },
+  "mac-arm64": {
+    "artifact_id": 17574348851,
+    "artifact_name": "E-Voice-Rust-2.0.0-rc2-UI21-arm64.zip",
+    "expires_at": "2026-12-25T17:29:32Z",
+    "machine": "arm64",
+    "package": "E-Voice-Rust-2.0.0-rc2-UI21-arm64.zip",
+    "platform": "Darwin",
+    "run_id": 51118498441,
+    "sha256": "cc3eeb894fdd1689194c8398a35b08e9b3a623179a5259c87b82e728342e44af"
+  },
+  "mac-x86_64": {
+    "artifact_id": 17572587769,
+    "artifact_name": "E-Voice-Rust-2.0.0-rc2-UI21-x86_64.zip",
+    "expires_at": "2026-12-25T17:12:08Z",
+    "machine": "x86_64",
+    "package": "E-Voice-Rust-2.0.0-rc2-UI21-x86_64.zip",
+    "platform": "Darwin",
+    "run_id": 51118498441,
+    "sha256": "5a94a9ed4d62e24877eb3e95eb129ba6b2cbc28b5a63cfc226320d0f3e8f1890"
+  }
+}

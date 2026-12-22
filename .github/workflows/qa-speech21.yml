@@ -1,0 +1,65 @@
+name: E-Voice 2.0.0 RC2 · 21-language speech acceptance
+'on':
+  push:
+    branches: [qa/evoice-speech21-c4df852]
+    paths: ['qa/speech21/**', '.github/workflows/qa-speech21.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'moldset-mmc/e-voice'
+    name: Speech / ${{ matrix.package }}
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {package: mac-arm64, runner: macos-15}
+          - {package: mac-x86_64, runner: macos-15-intel}
+          - {package: linux-amd64-deb, runner: ubuntu-24.04}
+          - {package: linux-amd64-tar, runner: ubuntu-24.04}
+          - {package: linux-arm64-deb, runner: ubuntu-24.04-arm}
+          - {package: linux-arm64-tar, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check isolated QA commit and unchanged application sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=c4df852cd7a2e54b0f255b610e8e79bf53ebcb96
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$base"
+          git diff --exit-code --quiet "$base" HEAD -- . ':!qa/speech21/**' ':!.github/workflows/qa-speech21.yml'
+      - name: Download and verify the pinned GitHub artifact
+        env:
+          ARTIFACT_READ_TOKEN: ${{ github.token }}
+        run: python3 -B qa/speech21/package.py pull ${{ matrix.package }}
+      - name: Install Linux runtime dependencies on the disposable runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libcairo2 libgtk-3-0t64 libxtst6 libxcb-xinput0 pulseaudio-utils
+      - name: Ensure FFmpeg is present on the disposable Mac
+        if: runner.os == 'macOS'
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Recreate and verify 63 human recordings and references
+        run: |
+          ffmpeg -version
+          python3 -B qa/speech21/reproduce.py "$RUNNER_TEMP/recordings"
+      - name: Run 126 tests against the unmodified package
+        run: python3 -B qa/speech21/package.py test ${{ matrix.package }}
+      - name: Keep numerical evidence even when recognition misses the threshold
+        if: ${{ !cancelled() && (success() || failure()) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: speech21-${{ matrix.package }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results.json
+          retention-days: 7
+          if-no-files-found: warn

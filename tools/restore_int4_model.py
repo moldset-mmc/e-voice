@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Recover the exact pinned INT4 model bytes from the published UI21 package.
+"""Recover the exact pinned INT4 model bytes from a previously verified Mac CI artifact.
 
-No Windows executable is extracted or run. Each member is SHA-256 verified,
+No application executable is extracted or run. Each member is SHA-256 verified,
 independently of the ZIP digest, before it becomes a build input.
 """
 import hashlib
@@ -13,8 +13,8 @@ import sys
 import tempfile
 import zipfile
 
-URL = "https://github.com/moldset-mmc/e-voice/releases/download/windows-rust-v2.0.0/EVoice-2.0.0-Windows-x64-Multilingual-v2-INT4-UI21.zip"
-ZIP_SHA = "cf3395d21e27fb70ccf283832b0bc81a2631ce21b8883d5882b9ce4f604dbd3d"
+URL = "https://api.github.com/repos/moldset-mmc/e-voice/actions/artifacts/16867455026/zip"
+ZIP_SHA = "84c8d968f93c95749bd2020cb3f42d63ffc5103303b8cd90778dd55d5c22803b"
 FILES = {
     "GigaAM-LICENSE.txt": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
     "rnnt.yaml": "b4af03f662babee46ca331e9ff6a550b5bee77edbae5051c15c90297c7247e5c",
@@ -69,15 +69,22 @@ def main():
         raise SystemExit("Offline: missing or invalid pinned model files")
     with tempfile.TemporaryDirectory(prefix="int4-", dir=dest) as directory:
         work = Path(directory)
+        artifact = work / "artifact.zip"
         archive = work / "ui21.zip"
+        token = os.environ["EVOICE_MODEL_ARTIFACT_TOKEN"]
         subprocess.run(
             ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
              "--retry", "3", "--connect-timeout", "25", "--max-time", "900",
-             "-o", str(archive), URL],
-            check=True,
+             "--header", "@-", "-o", str(artifact), URL],
+            input=f"Authorization: Bearer {token}\nAccept: application/vnd.github+json\n",
+            text=True, check=True,
         )
-        if digest(archive) != ZIP_SHA:
-            raise SystemExit("Published UI21 ZIP SHA-256 mismatch")
+        if digest(artifact) != ZIP_SHA:
+            raise SystemExit("Previously tested CI artifact SHA-256 mismatch")
+        with zipfile.ZipFile(artifact) as outer:
+            entry = outer.getinfo("E-Voice-Rust-2.0.0-UI21-x86_64.zip")
+            with outer.open(entry) as source, archive.open("wb") as output:
+                shutil.copyfileobj(source, output)
         restore(archive, dest, pending, work)
     for name, expected in FILES.items():
         if not valid(dest / name, expected):

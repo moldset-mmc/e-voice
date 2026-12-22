@@ -6,6 +6,7 @@ on:
     paths: ['linux/**', '.github/workflows/linux-ui21.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   test:
     timeout-minutes: 40
@@ -23,6 +24,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libcairo2 libgtk-3-0t64 libxtst6 libxcb-xinput0 pulseaudio-utils xvfb xauth
           rustup toolchain install 1.88.0 --profile minimal --component rustfmt
+      - name: Restore checksum-pinned model from previous successful CI
+        env:
+          EVOICE_MODEL_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python3 tools/restore_int4_model.py linux/.cache/model
       - name: Check both package formats
         working-directory: linux
         env:

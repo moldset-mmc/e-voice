@@ -6,6 +6,7 @@ name: E-Voice Rust 2.0 · macOS UI21 RC2
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   native:
@@ -46,6 +47,10 @@ jobs:
             cargo --version
             python3 --version
           } | tee evidence/toolchain.txt
+      - name: Restore checksum-pinned model from previous successful CI
+        env:
+          EVOICE_MODEL_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python3 tools/restore_int4_model.py .mac-build/engine/model
       - name: Compile, sign, unpack, launch and run speech tests
         run: bash macos/build.sh 2>&1 | tee evidence/build.log
       - name: Save test evidence

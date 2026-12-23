@@ -62,9 +62,29 @@ unsafe extern "C" fn draw_button(w: W, cr: W, _: W) -> i32 {
     draw::paint(cr, glyph, hover);
     1
 }
-fn outline() -> Vec<Rect> {
+fn outline(visible_only: bool) -> Vec<Rect> {
     let mut rows = Vec::new();
-    for (x, y, d) in BUTTONS {
+    for (slot, (x, y, d)) in BUTTONS.into_iter().enumerate() {
+        if slot == 2 && visible_only {
+            // No compositor: shape just the black strokes, not a round
+            // opaque window. The input region still uses the normal target.
+            for j in 0..d {
+                for i in 0..d {
+                    let dx = (i as f64 + 0.5 - d as f64 / 2.).abs();
+                    let dy = (j as f64 + 0.5 - d as f64 / 2.).abs();
+                    let along = ((dx + dy) / 2.).min(4.5);
+                    if (dx - along).hypot(dy - along) <= 1.25 {
+                        rows.push(Rect {
+                            x: x + i,
+                            y: y + j,
+                            width: 1,
+                            height: 1,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         let radius = d as f64 / 2.;
         for i in 0..d {
             let dy = i as f64 + 0.5 - radius;
@@ -80,13 +100,17 @@ fn outline() -> Vec<Rect> {
     rows
 }
 unsafe extern "C" fn shape(w: W, _: W) {
-    let rows = outline();
+    let rows = outline(false);
     let region = cairo_region_create_rectangles(rows.as_ptr(), rows.len() as i32);
     gtk_widget_input_shape_combine_region(w, region);
     let screen = gdk_screen_get_default();
     // X11 with no compositor must use the window shape, not alpha alone.
     if gdk_screen_is_composited(screen) == 0 || gdk_screen_get_rgba_visual(screen).is_null() {
-        gtk_widget_shape_combine_region(w, region);
+        let visible_rows = outline(true);
+        let visible =
+            cairo_region_create_rectangles(visible_rows.as_ptr(), visible_rows.len() as i32);
+        gtk_widget_shape_combine_region(w, visible);
+        cairo_region_destroy(visible);
     } else {
         gtk_widget_shape_combine_region(w, null_mut());
     }
@@ -142,7 +166,7 @@ mod tests {
     use super::*;
     #[test]
     fn transparent_corners_and_no_overlap() {
-        let shape = outline();
+        let shape = outline(false);
         let count = |x: i32, y: i32| {
             shape
                 .iter()
@@ -163,6 +187,18 @@ mod tests {
             && r.x + r.width <= 84
             && r.y >= 0
             && r.y < 54));
+    }
+    #[test]
+    fn uncomposited_shape_has_no_round_close_background() {
+        let (x, y, d) = BUTTONS[2];
+        let visible = outline(true);
+        let inside = |px, py| {
+            visible
+                .iter()
+                .any(|r| r.y == py && px >= r.x && px < r.x + r.width)
+        };
+        assert!(inside(x + d / 2, y + d / 2));
+        assert!(!inside(x + 2, y + d / 2));
     }
     #[test]
     fn drag_is_not_toggle() {

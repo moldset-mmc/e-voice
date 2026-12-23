@@ -95,10 +95,7 @@ private final class MicButton: NSButton {
         }
         let small = icon == .more
         let ink = color(0x1C3037), snow = color(0xF3FAFE)
-        if icon == .quit {
-            disk(20, color(0x617A80))
-            disk(18, color(0x3C4F5B))
-        } else {
+        if icon != .quit {
             let radius: CGFloat = small ? 24 : 53
             disk(radius, color(0xE5FBF9, 0.92))
             c.setStrokeColor(color(0x567478))
@@ -108,7 +105,7 @@ private final class MicButton: NSButton {
             disk(small ? 20 : 45, color(0xB8EDE8))
             disk(small ? 19 : 43, color(small ? 0x5A6E72 : icon == .stop ? 0xA82F3B : 0x475E61))
         }
-        if down != nil && !moved { disk(icon == .quit ? 18 : small ? 19 : 43, color(0x000000, 0.2)) }
+        if icon != .quit && down != nil && !moved { disk(small ? 19 : 43, color(0x000000, 0.2)) }
 
         switch icon {
         case .microphone:
@@ -155,11 +152,11 @@ private final class MicButton: NSButton {
                 c.restoreGState()
             }
         case .quit:
-            c.setStrokeColor(snow)
+            c.setStrokeColor(color(0x000000))
             c.setLineCap(.round)
-            c.setLineWidth(3.1)
-            c.strokeLineSegments(between: [CGPoint(x: -7, y: -7), CGPoint(x: 7, y: 7),
-                                           CGPoint(x: -7, y: 7), CGPoint(x: 7, y: -7)])
+            c.setLineWidth(3.2)
+            c.strokeLineSegments(between: [CGPoint(x: -9, y: -9), CGPoint(x: 9, y: 9),
+                                           CGPoint(x: -9, y: 9), CGPoint(x: 9, y: -9)])
         }
     }
 }
@@ -187,7 +184,7 @@ final class FloatingMic: NSObject {
     private let surface: MicSurface
     private let mic = MicButton(.microphone, frame: NSRect(x: 29.5, y: 0, width: 56, height: 56))
     private let more = MicButton(.more, frame: NSRect(x: 0, y: 27.5, width: 26, height: 26))
-    private let quit = MicButton(.quit, frame: NSRect(x: 0, y: 0, width: 26, height: 26))
+    private let quit = MicButton(.quit, frame: NSRect(x: 3, y: 0, width: 26, height: 26))
     private let panel: MicPanel
     private let makeMenu: () -> NSMenu
     private var phase = AppController.Phase.idle
@@ -375,7 +372,8 @@ final class FloatingMic: NSObject {
         let origin = clamp(NSPoint(x: 50, y: -100), size: size, area: area)
         guard area.contains(NSRect(origin: origin, size: size)), !widget.panel.canBecomeKey,
               !widget.panel.canBecomeMain, widget.surface.subviews.count == 3,
-              widget.mic.icon == .microphone else { return false }
+              widget.mic.icon == .microphone, widget.quit.frame.maxX < widget.mic.frame.minX,
+              widget.quit.frame.midX > widget.more.frame.midX else { return false }
         let target = NSPoint(x: -640, y: 300)
         let mic = widget.mic.frame
         let above = summonOrigin(target, mic: mic, size: size, area: area)

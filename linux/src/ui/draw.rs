@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use std::ffi::c_void;
 
 type Cr = *mut c_void;
-pub const BUTTONS: [(i32, i32, i32); 3] = [(30, 0, 54), (0, 2, 25), (2, 31, 21)];
+pub const BUTTONS: [(i32, i32, i32); 3] = [(30, 0, 54), (0, 2, 25), (6, 31, 21)];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Glyph {
@@ -45,34 +45,35 @@ unsafe fn line(cr: Cr, start: (f64, f64), end: (f64, f64)) {
 
 /// Caller owns the Cairo state (save before painting, restore after).
 pub unsafe fn paint(cr: Cr, glyph: Glyph, hover: bool) {
+    if glyph == Glyph::Exit {
+        cairo_translate(cr, 10.5, 10.5);
+        tint(cr, 0x000000, 1.);
+        cairo_set_line_cap(cr, 1);
+        cairo_set_line_width(cr, 1.6);
+        line(cr, (-4.5, -4.5), (4.5, 4.5));
+        line(cr, (4.5, -4.5), (-4.5, 4.5));
+        cairo_stroke(cr);
+        return;
+    }
     let (r, face, color) = match glyph {
         Glyph::Menu => (12.5, 9.4, 0x566d76),
-        Glyph::Exit => (10.5, 9.6, if hover { 0x9c4349 } else { 0x3c505b }),
+        Glyph::Exit => unreachable!(),
         Glyph::Stop => (27., 21.5, 0x9e3e41),
         _ => (27., 21.5, 0x406061),
     };
     cairo_translate(cr, r, r);
     cairo_set_line_cap(cr, 1);
     cairo_set_line_join(cr, 1);
-    if glyph != Glyph::Exit {
+    {
         disc(cr, r - 0.4, 0xe4faf7, 0.85);
         tint(cr, 0x49666d, 0.88);
         cairo_set_line_width(cr, 1.);
         cairo_arc(cr, 0., 0., r - 0.7, -0.89, 3.45);
         cairo_stroke(cr);
     }
-    disc(
-        cr,
-        face + 0.6,
-        if glyph == Glyph::Exit {
-            0x5c757e
-        } else {
-            0x90cdc9
-        },
-        0.85,
-    );
+    disc(cr, face + 0.6, 0x90cdc9, 0.85);
     disc(cr, face, color, 0.98);
-    if hover && glyph != Glyph::Exit {
+    if hover {
         disc(cr, face, 0xd5fffc, 0.13);
     }
     if glyph == Glyph::Menu {
@@ -86,7 +87,7 @@ pub unsafe fn paint(cr: Cr, glyph: Glyph, hover: bool) {
     }
     // A thin dark keyline keeps the white marks readable even over light art.
     for outline in [true, false] {
-        let thickness = if glyph == Glyph::Exit { 1.45 } else { 2.15 };
+        let thickness = 2.15;
         tint(
             cr,
             if outline { 0x10252c } else { 0xf1fafb },
@@ -105,10 +106,7 @@ pub unsafe fn paint(cr: Cr, glyph: Glyph, hover: bool) {
                 line(cr, (0., 8.2), (0., 12.));
                 line(cr, (-3.5, 12.), (3.5, 12.));
             }
-            Glyph::Exit => {
-                line(cr, (-3.4, -3.4), (3.4, 3.4));
-                line(cr, (3.4, -3.4), (-3.4, 3.4));
-            }
+            Glyph::Exit => unreachable!(),
             Glyph::Stop => {
                 cairo_set_line_width(cr, if outline { 17. } else { 14. });
                 cairo_set_line_cap(cr, 2);

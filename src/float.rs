@@ -98,7 +98,9 @@ impl Layout {
     }
 
     fn close_x(&self) -> i32 {
-        self.menu_x() + (self.menu - self.close) / 2
+        self.menu_x()
+            + (self.menu - self.close) / 2
+            + if MENU_LEFT.get() { self.gap } else { -self.gap }
     }
 
     fn close_y(&self) -> i32 {
@@ -413,34 +415,25 @@ impl Disc<'_> {
 }
 
 fn draw_close(dst: &mut [u8], stride: usize, left: i32, top: i32, size: i32) {
-    let hovered = HOVER.get() == Some(Part::Close);
-    let pressed = hovered && PRESS.get().is_some_and(|press| press.part == Part::Close);
-    let (bgr, opacity) = if pressed {
-        ([58.0, 50.0, 34.0], 0.98)
-    } else if hovered {
-        ([92.0, 79.0, 54.0], 0.96)
-    } else {
-        ([74.0, 61.0, 42.0], 0.91)
-    };
     let radius = size as f32 / 2.0;
-    let extent = radius * 0.33;
-    let stroke = radius * 0.073;
+    let extent = radius * 0.48;
+    let stroke = radius * 0.09;
     for y in 0..size {
         for x in 0..size {
             let dx = (x as f32 + 0.5 - radius).abs();
             let dy = (y as f32 + 0.5 - radius).abs();
-            let edge = radius - dx.hypot(dy);
-            let fill = opacity * edge.clamp(0.0, 1.0);
-            let rim = (1.0 - edge / (radius * 0.2)).clamp(0.0, 1.0);
             let along = ((dx + dy) / 2.0).min(extent);
             let glyph = (stroke + 0.5 - (dx - along).hypot(dy - along)).clamp(0.0, 1.0);
             let offset = (top + y) as usize * stride + (left + x) as usize * 4;
-            for (channel, (base, tint)) in bgr.into_iter().zip([159.0, 150.0, 111.0]).enumerate() {
-                let glass = base + (tint - base) * rim;
-                dst[offset + channel] =
-                    (246.0 * glyph + glass * fill * (1.0 - glyph)).round() as u8;
-            }
-            dst[offset + 3] = (255.0 * (glyph + fill * (1.0 - glyph))).round() as u8;
+            // Black premultiplied pixels; no painted disc. Alpha 1 in the
+            // existing hit area keeps a layered window's close target usable.
+            let hit = u8::from(dx.hypot(dy) <= radius);
+            dst[offset..offset + 4].copy_from_slice(&[
+                0,
+                0,
+                0,
+                ((255.0 * glyph).round() as u8).max(hit),
+            ]);
         }
     }
 }
@@ -714,6 +707,19 @@ mod tests {
                 let edge = summon_position(POINT { x, y: 500 }, work, &layout, gap);
                 assert!(edge.x >= work.left && edge.x + layout.width() <= work.right);
             }
+        }
+    }
+
+    #[test]
+    fn close_is_black_without_a_visible_disc() {
+        for size in [18, 23, 27, 36, 54] {
+            let n = size as usize;
+            let mut pixels = vec![0; n * n * 4];
+            draw_close(&mut pixels, n * 4, 0, 0, size);
+            assert!(pixels.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]));
+            assert!(pixels[(n / 2 * n + n / 2) * 4 + 3] > 220);
+            assert!(pixels[(n / 2 * n + 2) * 4 + 3] <= 1);
+            assert_eq!(pixels[3], 0);
         }
     }
 

@@ -58,6 +58,14 @@ fn render(out: &Path, state: Glyph, scale: i32) {
         for (x, y, size) in BUTTONS {
             assert!(alpha(x + size / 2, y + size / 2) > 220, "Missing button");
         }
+        let (x, y, d) = BUTTONS[2];
+        assert_eq!(alpha(x + 2, y + d / 2), 0, "Close has a background");
+        let center = ((y + d / 2) * scale) as usize * stride + ((x + d / 2) * scale * 4) as usize;
+        assert_eq!(
+            pixels.add(center).cast::<u32>().read_unaligned() & 0x00ff_ffff,
+            0,
+            "Close is not black"
+        );
         let saved = cairo_surface_write_to_png(surface, path.as_ptr());
         cairo_destroy(cr);
         cairo_surface_destroy(surface);

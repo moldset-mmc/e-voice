@@ -1,0 +1,146 @@
+name: E-Voice · RC3 UI21 native package acceptance
+'on':
+  push:
+    branches: [qa/evoice-rc3-ui21]
+    paths: ['.github/workflows/qa-rc3-ui21.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.repository == 'moldset-mmc/e-voice' && github.ref == 'refs/heads/qa/evoice-rc3-ui21'
+    name: Rebuild and test / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: mac-arm64, runner: macos-26, arch: arm64, model: .mac-build/engine/model}
+          - {target: mac-x86_64, runner: macos-15-intel, arch: x86_64, model: .mac-build/engine/model}
+          - {target: linux-amd64, runner: ubuntu-24.04, arch: x86_64, model: linux/.cache/model}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm, arch: aarch64, model: linux/.cache/model}
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      RUSTUP_TOOLCHAIN: '1.88.0'
+      CARGO_TERM_COLOR: never
+      EV_GUI_TEST: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Confirm one child commit, seven exact paths and native architecture
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git log -1 --format=%P)" = da79f621ecc5546e84092bebcd11c685a24cdaf3
+          python3 -B qa/rc3/accept.py preflight ${{ matrix.target }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Prepare Linux runtime, X11 and audio decoder
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2 libgtk-3-0t64 libxtst6 libxcb-xinput0 pulseaudio-utils xvfb xauth
+      - name: Use native FFmpeg or a version-pinned macOS wheel
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! ffmpeg -version >/dev/null 2>&1; then
+            helper="$RUNNER_TEMP/ffmpeg-wheel"
+            echo 'imageio-ffmpeg==0.6.0 --hash=sha256:9d2baaf867088508d4a3458e61eeb30e945c4ad8016025545f66c4b5aaef0a61 --hash=sha256:b1ae3173414b5fc5f538a726c4e48ea97edc0d2cdc11f103afee655c463fa742' > "$RUNNER_TEMP/decoder.txt"
+            python3 -m pip install --require-hashes --disable-pip-version-check --no-cache-dir --retries 2 --timeout 30 \
+              --no-deps --only-binary=:all: --target "$helper" -r "$RUNNER_TEMP/decoder.txt"
+            binaries=("$helper"/imageio_ffmpeg/binaries/ffmpeg-*)
+            test "${#binaries[@]}" = 1 && test -f "${binaries[0]}" || exit 1
+            chmod +x "${binaries[0]}"
+            mkdir "$RUNNER_TEMP/ffmpeg-bin"
+            ln -s "${binaries[0]}" "$RUNNER_TEMP/ffmpeg-bin/ffmpeg"
+            echo "$RUNNER_TEMP/ffmpeg-bin" >> "$GITHUB_PATH"
+          fi
+      - name: Recreate the original hash-locked 63 human recordings
+        timeout-minutes: 12
+        run: |
+          ffmpeg -version
+          python3 -B qa/speech21/reproduce.py "$RUNNER_TEMP/recordings"
+      - name: Prepare Rust
+        run: rustup toolchain install 1.88.0 --profile minimal --no-self-update
+      - name: Restore the pinned model if the prior archive is still available
+        env:
+          EVOICE_MODEL_ARTIFACT_TOKEN: ${{ github.token }}
+        run: |
+          if ! python3 -B tools/restore_int4_model.py "${{ matrix.model }}"; then
+            echo "The native build must fetch and verify the same model by SHA-256."
+          fi
+      - name: Build and test native packages without publishing
+        id: build
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          # The original fixture tests can print transcriptions. Keep logs on the runner.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            bash macos/build.sh > "$RUNNER_TEMP/native-build.log" 2>&1
+          else
+            bash linux/ci/package.sh > "$RUNNER_TEMP/native-build.log" 2>&1
+          fi
+      - name: Independently score each packaged application and propagate all failures
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: python3 -B qa/rc3/accept.py verify ${{ matrix.target }}
+      - name: Retain measurements and hashes
+        if: ${{ !cancelled() && (success() || failure()) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc3-verification-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair-results/*.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve verified native archive (QA candidate only)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        run: |
+          mv "dist/E-Voice-Rust-2.0.0-rc2-UI21-$EXPECTED_ARCH.zip" "dist/E-Voice-Rust-2.0.0-rc3-UI21-$EXPECTED_ARCH.zip"
+          shasum -a 256 "dist/E-Voice-Rust-2.0.0-rc3-UI21-$EXPECTED_ARCH.zip"
+      - name: Upload native Mac ZIP
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: dist/E-Voice-Rust-2.0.0-rc3-UI21-${{ matrix.arch }}.zip
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload Linux DEB
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RC3-${{ matrix.target }}-DEB
+          path: linux/dist/*.deb
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload Linux TAR
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RC3-${{ matrix.target }}-TAR
+          path: linux/dist/*.tar.gz
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload native microphone screenshots
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RC3-microphone-${{ matrix.target }}
+          path: |
+            evidence/mic.png
+            linux/qa/*-mic.png
+            linux/qa/mic-*.png
+          retention-days: 30
+          if-no-files-found: error
